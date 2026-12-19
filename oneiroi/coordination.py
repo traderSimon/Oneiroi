@@ -612,7 +612,8 @@ class Coordination:
         with branches.checkout(repos, self.pid, self.cancel) as space:
             self.snapshot_space = space
             with self.active() as (_, t):
-                t["progress"]["repositories"] = space.describe()
+                t["progress"]["repositories"] = [dict(row, current=r.current)
+                                                  for row, r in zip(space.describe(), repos, strict=True)]
             self.advance()
 
     def advance(self):

@@ -1,4 +1,28 @@
 /* Team work and handoffs */
+.repo-branch {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  margin: 10px 0 5px;
+}
+.repo-branch label {
+  margin: 0;
+  white-space: nowrap;
+  font-weight: 500;
+}
+.repo-branch input {
+  min-width: 0;
+  flex: 1;
+}
+.branch-caption,
+#repoSources {
+  overflow-wrap: anywhere;
+  max-width: 100%;
+  white-space: normal;
+}
+.branch-caption {
+  font-family: var(--mono);
+}
 .overview-drive.work-desk {
   border: 1px solid var(--line);
   border-radius: 14px;

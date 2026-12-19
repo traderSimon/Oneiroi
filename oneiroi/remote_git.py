@@ -17,6 +17,7 @@ import time
 from urllib.parse import urlsplit
 
 import agents
+import branches
 from board import check
 from pm_cli import Cancelled, stop_child
 from projects import inspect_repo
@@ -124,6 +125,8 @@ def device_code(line):
 
 def classify(detail):
     detail = detail.lower()
+    if "remote branch" in detail and "not found" in detail:
+        return "failed", "远端找不到指定分支。请核对大小写，移除此项后重新输入。"
     if "host key verification failed" in detail or "host identification has changed" in detail:
         return "host", "SSH 主机身份尚未确认或已变化。请在终端核对官方指纹，再重试。"
     if any(
@@ -197,6 +200,19 @@ def pipe(command, cwd, cancel, timeout, on_line):
             stop_child(proc)
 
 
+def validate_branch(value):
+    check(isinstance(value, str), "请填写 Git 分支名")
+    value = value.strip()
+    if not value:
+        return ""
+    check(len(value.encode("utf-8")) <= 240 and not value.startswith(("-", "refs/")) and
+          value not in ("HEAD", "@") and value.isprintable(), "请填写短分支名，例如 feat/export")
+    check(not re.search(r"[\s\\~^:?*\[\x7F]|\.\.|@\{", value) and not value.endswith(".") and
+          all(s and not s.startswith(".") and not s.endswith(".lock") for s in value.split("/")),
+          "分支名无效，请仅填写分支名，例如 feat/export")
+    return value
+
+
 def clone_command(remote, dest, gh=None):
     command = [
         "git",
@@ -221,6 +237,7 @@ def clone_command(remote, dest, gh=None):
         check(remote["github"] and not remote["ssh"], "仅 GitHub HTTPS 可使用 GitHub 登录")
         helper = "!" + shlex.quote(gh.replace("\\", "/")) + " auth git-credential"
         command.extend(("-c", "credential.helper=", "-c", f"credential.https://github.com.helper={helper}"))
+    branch = validate_branch(remote.get("branch", ""))
     return [
         *command,
         "clone",
@@ -228,6 +245,7 @@ def clone_command(remote, dest, gh=None):
         "--depth=1",
         "--single-branch",
         "--no-tags",
+        *([f"--branch={branch}"] if branch else []),
         "--no-recurse-submodules",
         "--progress",
         "--",
@@ -254,6 +272,7 @@ class Imports:
                 remote = parse_remote(data.get("url"))
                 job = {
                     **remote,
+                    "branch": validate_branch(data.get("branch", "")),
                     "id": key,
                     "state": "pending",
                     "message": "等待拉取",
@@ -353,7 +372,7 @@ class Imports:
                         live()
                         details = deque(maxlen=14)
 
-                        def on_git(line):
+                        def on_git(line, details=details):
                             details.append(line)
                             progress = re.match(
                                 r"^(Receiving objects|Resolving deltas|Updating files):\s*(\d{1,3})%", line
@@ -382,12 +401,15 @@ class Imports:
                         status = pipe(clone_command(remote, checkout, gh), work, cancel, 480, on_git)
                         if not status:
                             inspect_repo(str(checkout))
+                            ref = branches.reference(checkout)
+                            if remote["branch"] and remote["branch"] != ref["current"]:
+                                return set_stage("failed", "请确认填写的是远程分支名，不能用标签代替分支。")
                             target = self.root / key / remote["name"]
                             with self.lock:
                                 live()
                                 target.parent.mkdir(mode=0o700, exist_ok=True)
                                 checkout.rename(target)
-                                self.update(job, "ready", "仓库已拉取", local=str(target))
+                                self.update(job, "ready", "仓库已拉取", local=str(target), **ref)
                             return
                     failure, explanation = classify("\n".join(details))
                     if failure != "auth" or op != "watch":

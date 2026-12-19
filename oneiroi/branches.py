@@ -152,6 +152,11 @@ def oid(root, rev="HEAD"):
     return value
 
 
+def reference(root):
+    name = git(root, "rev-parse", "--symbolic-full-name", "HEAD").decode("utf-8", "replace").strip()
+    return dict(current=name.removeprefix("refs/heads/"), base=oid(root))
+
+
 class Repository:
     def __init__(self, repo, index):
         self.source = Path(repo["path"])
@@ -159,7 +164,9 @@ class Repository:
         self.name = repo["name"]
         self.check_root()
         self.identity = self.source.stat(), (self.source / ".git").stat()
-        self.base = oid(self.source)
+        ref = reference(self.source)
+        self.base = ref["base"]
+        self.current = ref["current"]
         self.id = sha256(os.fsencode(self.source)).hexdigest()[:20]
         self.skipped = {
             e[2:] for e in git(self.source, "ls-files", "-t", "-z").split(b"\0") if e.startswith(b"S ")
@@ -530,8 +537,7 @@ def info(project):
     for index, item in enumerate(project.get("repositories", []), 1):
         try:
             repo = Repository(item, index)
-            current = git(repo.source, "rev-parse", "--abbrev-ref", "HEAD").decode("utf-8", "replace").strip()
-            rows.append(dict(repo.describe(), path=str(repo.source), current=current))
+            rows.append(dict(repo.describe(), path=str(repo.source), current=repo.current))
         except (ValueError, OSError) as exc:
             rows.append(
                 dict(

@@ -226,7 +226,11 @@ class Handler(BaseHTTPRequestHandler):
             if op == "inspect_local":
                 check(data.get("actor")=="human", "仅项目负责人可添加本机仓库")
                 repo, dirs = inspect_repo(required(data, "repo", 4096))
-                return self.send(dict(ok=True, repo=repo, directories=dirs))
+                try:
+                    ref = branches.reference(repo)
+                except ValueError:
+                    ref = {}
+                return self.send(dict(ok=True, repo=repo, directories=dirs, **ref))
             if op == "import_git":
                 return self.send(dict(ok=True, repository=self.server.imports.dispatch(data)))
             if op == "project_repos":

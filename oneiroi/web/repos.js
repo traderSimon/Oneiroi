@@ -10,7 +10,7 @@ function displayRepos(project) {
   return `<div class="repo-path tags">
     ${
       repos.length
-        ? `${icon('folder')}<span>${esc(
+        ? `${icon('folder')}<span id="repoSources">${esc(
             repos
               .slice(0, 3)
               .map((r) => r.name)
@@ -21,6 +21,36 @@ function displayRepos(project) {
     }
     ${window.OneiroiGit.entry()}
     ${btn('staff-manage', repos.length ? '管理仓库' : '添加仓库', 'text', 'project', repos.length ? '' : 'folder')}</div>`
+}
+
+const sourceCache = new Map()
+async function showSources() {
+  const target = $('#repoSources')
+  if (!target) {
+    return
+  }
+  const key = JSON.stringify([projectId, ...repoPaths(db.project)])
+  let item = sourceCache.get(key)
+  if (!item || Date.now() - item.at > 30000) {
+    item = { at: Date.now(), response: api({ action: 'git_info', actor: 'human' }) }
+    sourceCache.set(key, item)
+  }
+  try {
+    const { repositories } = await item.response
+    if (!target.isConnected) {
+      return
+    }
+    const names = repositories.map((r) =>
+      r.error
+        ? `${r.repository} · 请检查仓库`
+        : `${r.repository} · ${r.current === 'HEAD' ? '分离 HEAD' : r.current} · ${r.base.slice(0, 9)}`
+    )
+    target.title = names.join('\n')
+    target.textContent =
+      names.slice(0, 2).join('　') + (names.length > 2 ? ` 等 ${names.length} 个仓库` : '')
+  } catch {
+    sourceCache.delete(key)
+  }
 }
 function manager(existing) {
   const input = existing ? db.project : draft,
@@ -38,8 +68,10 @@ function manager(existing) {
   repoDialog = context
   modal(
     '代码仓库',
-    `<p>添加本机目录或远程地址，每行一个。远程仓库会拉取到独立的本机目录，保留默认分支最新版本。</p>
+    `<p>本机目录与远程 Git 地址均可，每行一个。远程仓库各自拉取一份到本机。</p>
     <textarea id="repo" rows="3" spellcheck="false" aria-label="Git 地址或本机路径" placeholder="https://github.com/owner/frontend.git&#10;git@github.com:owner/api.git&#10;~/Projects/shared"></textarea>
+    <div class="repo-branch"><label for="repoBranch">远程分支</label><input id="repoBranch" type="text" maxlength="240" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="留空拉取默认分支，例如 main"></div>
+    <small>只应用于这次添加的远程地址。不同分支可分批添加。本机目录沿用当前分支。</small>
     <div class="spread repo-controls">${nativePicker() ? btn('repo-local', '浏览本机…', 'quiet', '', 'folder') : '<small>支持 HTTPS 和 SSH</small>'}${btn('repo-add', '添加到列表', 'outline', '', 'plus')}</div>
     <div id="repoList" aria-live="polite"></div>
     <label class="option" id="repoOpt"><input id="allowCodeSearch" type="checkbox" ${input.allowCodeSearch ? 'checked' : ''}>允许本团队的 MCP 成员只读检索这些仓库</label>
@@ -167,7 +199,7 @@ function paintRepoList() {
     .map(
       (j) => `<div class="source-row ${j.state}">
     <div class="row">${icon(j.state === 'ready' ? 'done' : remotePending(j.state) ? 'clock' : 'info')}
-      <div class="grow"><b>${esc(j.name || '检查地址')}</b><small class="repo-status" title="${esc(j.state === 'ready' ? j.local : j.host || '')}">${esc(j.state === 'ready' ? j.page || j.local : j.message)}</small></div>
+      <div class="grow"><b>${esc(j.name || '检查地址')}</b> ${j.current || j.branch ? `<small class="branch-caption">${esc(j.current || j.branch)} ${esc(j.base?.slice(0, 9))}</small>` : ''}<small class="repo-status" title="${esc(j.state === 'ready' ? j.local : j.host || '')}">${esc(j.state === 'ready' ? j.page || j.local : j.message)}</small></div>
       ${j.state === 'ready' ? btn('repo-path', '<span class="sr">复制本机路径</span>', 'quiet', j.id, 'paper') : ''}
       ${btn('repo-remove', '<span class="sr">移除仓库</span>', 'quiet', j.id, 'close')}</div>
       ${repoActions(j)}</div>`
@@ -191,7 +223,7 @@ async function repoCommand(j, op, context = repoDialog) {
       actor: 'human',
       op,
       id: j.id,
-      ...(op === 'start' ? { url: j.url } : {})
+      ...(op === 'start' ? { url: j.url, branch: j.branch } : {})
     })
     if (!context || context !== repoDialog || !context.jobs.includes(j) || j.request !== version) {
       return
@@ -241,8 +273,14 @@ async function addLocal(path) {
   context.jobs.push(row)
   paintRepoList()
   try {
-    const { repo } = await api({ action: 'inspect_local', actor: 'human', repo: path })
+    const { repo, current, base } = await api({
+      action: 'inspect_local',
+      actor: 'human',
+      repo: path
+    })
     row.local = repo
+    row.current = current
+    row.base = base
     row.state = 'ready'
   } catch (e) {
     row.state = 'failed'
@@ -271,17 +309,20 @@ async function addRepoLines() {
   if (lines.length + repoDialog.jobs.length > 32) {
     throw new Error('一个团队最多连接 32 个仓库')
   }
+  const branch = $('#repoBranch').value.trim()
+  $('#repoBranch').value = ''
   $('#repo').value = ''
   $('#err').hidden = true
   const local = []
   for (const line of lines) {
     if (/^(?:[a-z]+:\/\/|[^/\\\s]+@[^/\\\s]+:)/i.test(line)) {
-      if (repoDialog.jobs.some((j) => j.url === line)) {
+      if (repoDialog.jobs.some((j) => j.url === line && (j.branch || '') === branch)) {
         continue
       }
       const j = {
         id: idForIntake(),
         url: line,
+        branch,
         state: 'pending',
         name: 'Git 仓库',
         message: '正在核对地址'
@@ -334,6 +375,7 @@ window.OneiroiRepos = Object.freeze({
   manageAction,
   addLocal,
   displayRepos,
+  showSources,
   manager,
   repoPaths,
   active: () => !!repoDialog

@@ -214,6 +214,9 @@ function render() {
   $('#bar').innerHTML =
     `<div class="row">${btn('menu', '<span aria-label="菜单"></span>', 'mobile', '', 'menu')}${btn('staff-pane', '<span class="sr">展开侧栏</span>', 'unfold', '', 'pane')}<span class="muted desktop">${esc(db.project.title.slice(0, 24))} <span class="slash">/</span></span><strong>${pages[view]}</strong></div><div class="row">${actions}</div>`
   $('#page').innerHTML = room ? meeting(t) : directory()
+  if (view === 'org' || view === 'team') {
+    window.OneiroiRepos.showSources()
+  }
   if (view === 'talk') {
     window.OneiroiTalk.restore(selection)
   }

@@ -111,7 +111,9 @@ window.OneiroiDesk = (() => {
       tests.length && `最近复测 ${ok} / ${tests.length} 通过`
     ].filter(Boolean)
     const repos =
-      t.progress?.repositories?.map((r) => `${r.repository} ${r.base.slice(0, 9)}`) || []
+      t.progress?.repositories?.map(
+        (r) => `${r.repository} ${r.current || ''} ${r.base.slice(0, 9)}`
+      ) || []
     return `<div class="work-evidence-line"><small>${esc(messages.join(' · '))}</small>
      ${repos.length ? btn('git-hub', esc(repos.join('　')), 'text repo-ref', '', 'branch') : ''}</div>`
   }

@@ -276,7 +276,7 @@ window.OneiroiChoices = (() => {
     return `<div class="team-control"><h2>项目团队</h2><div class="row">
     ${btn('choices-admin', '模型与权限', 'outline', '', 'tuning')}
     ${btn('editTeam', '调整人员', 'outline', '', 'edit')}
-    ${db.modes.codex ? btn('choices-delegate', '交给 PM 调配', 'primary', '', 'pm') : ''}</div></div>
+    ${db.modes.codex ? btn('choices-delegate', '交给 PM 调配', 'outline', '', 'pm') : ''}</div></div>
     ${log(p)}`
   }
   function delegate() {

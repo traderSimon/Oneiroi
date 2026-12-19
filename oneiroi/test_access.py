@@ -14,7 +14,7 @@ import app
 from code_search import across
 from roster import ACTIVE
 from projects import inspect_repositories
-from remote_git import parse_remote
+from remote_git import clone_command, parse_remote
 import team_mcp
 
 
@@ -60,6 +60,16 @@ class Guardrails(unittest.TestCase):
             (src / "feature.py").symlink_to(outside)
             repos = inspect_repositories([str(src)])
             self.assertEqual(across(repos, {"query": "sharedFlag"})["matches"], [])
+
+    def test_branch_selector_never_becomes_a_clone_option_or_ref_expression(self):
+        repo = parse_remote("git@github.com:example/ui.git")
+        self.assertFalse(any(x.startswith("--branch=") for x in clone_command(repo, "out")))
+        good = clone_command(dict(repo, branch="feat/client-2"), "out")
+        self.assertIn("--branch=feat/client-2", good)
+        for branch in ("--upload-pack=bad", "refs/heads/dev", "../main", "test.lock", "@{-1}",
+                       "a\\b", "dev^", "dev~1", "bad name", "dev//ui", "dev\nx", "x:other"):
+            with self.subTest(branch=branch), self.assertRaises(ValueError):
+                clone_command(dict(repo, branch=branch), "out")
 
     def setUp(self):
         self.addCleanup(ACTIVE.reset, ACTIVE.set(None))
