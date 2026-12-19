@@ -89,7 +89,8 @@ def produce(role, task, context):
             "checks 将在每个提交的干净副本中离线独立重跑，每个涉及修改的仓库都要提供。"
             "path 是相对仓库的测试子目录，argv 是参数数组，使用以下入口，可跟具体测试参数。"
             + json.dumps(branch_cli.TESTS, ensure_ascii=False) +
-            "不能使用 shell 串联命令。纯说明或单独复测无需更改代码时 files 填 []，无需复测的说明 checks 填 []。"
+            "不能使用 shell 串联命令。node --check 只能指定一个文件，只验证语法。独立复测必须提供实际测试。"
+            "纯说明或单独复测无需更改代码时 files 填 []，无需复测的说明 checks 填 []。"
         )
     else:
         instruction = (
@@ -121,6 +122,7 @@ def assess(context):
         "有 Git 回执的任务必须核对每个仓库的实际差异。使用 git -C r1 diff <start> <commit> 和 git show 等，"
         "通过已导入的提交号查看。审阅测试范围、退出码和剩余风险，切勿仅凭成员自述判断。"
         "本地代码及复测均达到本项验收要求时可以 accept，主分支合并、推送和部署不在此次授权范围。"
+        "syntaxOnly 仅能证明语法正确，若任务要求功能验证必须查看对应测试。"
         "能由作者修复的缺陷用 retry，缺少必要测试或外部条件时 external。"
         if branches.CURRENT.get() else
         "accept 仅用于所需交付物确实全部包含在文本中的任务。若仍需运行、外部数据或验收，external。"

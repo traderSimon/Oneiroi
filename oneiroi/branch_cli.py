@@ -21,7 +21,7 @@ TESTS = {
     "python": ("-m unittest", "-m pytest"),
     "python3": ("-m unittest", "-m pytest"),
     "pytest": ("",),
-    "node": ("--test",),
+    "node": ("--test", "--check"),
     "npm": ("test", "run test", "run build"),
     "pnpm": ("test", "run test", "build", "run build", "exec vitest run"),
     "yarn": ("test", "build"),
@@ -35,6 +35,7 @@ TESTS = {
     "gradle": ("test", "check"),
 }
 PROFILE = "oneiroi"
+MAC_NODE = Path("/Applications/ChatGPT.app/Contents/Resources/cua_node/bin/node")
 
 
 def table(values):
@@ -56,6 +57,8 @@ def runtime(scratch):
     tools = Path("/Library/Developer/CommandLineTools/usr/bin")
     if sys.platform == "darwin" and tools.is_dir():
         path = os.pathsep.join([str(Path(sys.executable).parent), str(tools), path])
+    if sys.platform == "darwin" and not shutil.which("node", path=path) and MAC_NODE.is_file():
+        path = os.pathsep.join([path, str(MAC_NODE.parent)])
     env = dict(
         PATH=path,
         HOME=home,
@@ -81,6 +84,12 @@ def runtime(scratch):
 def permissions(space, scratch, writable):
     access = {":minimal": "read", str(space.meta): "read", str(scratch): "write"}
     if sys.platform == "darwin":
+        if MAC_NODE.is_file() and MAC_NODE.resolve() == MAC_NODE:
+            access[str(MAC_NODE)] = "read"
+        # Node opens this system configuration even for an offline syntax check.
+        config = Path("/System/Library/OpenSSL/openssl.cnf")
+        if config.is_file():
+            access[str(config)] = "read"
         for name in (
             "/Library/Developer/CommandLineTools",
             "/Library/Frameworks/Python.framework",
@@ -176,6 +185,12 @@ def validate_check(item, space):
     base = space.code / folder
     work = base / sub
     check(work.is_dir() and work.resolve() == work and work.is_relative_to(base), "测试目录不在提交的仓库中")
+    if args[:2] == ["node", "--check"]:
+        check(len(args) == 3 and not args[2].startswith("-"), "语法检查须指定一个脚本文件")
+        script = work / args[2]
+        check(not Path(args[2]).is_absolute() and script.is_file() and script.resolve() == script
+              and script.is_relative_to(base) and ".git" not in script.relative_to(base).parts,
+              "语法检查须使用本仓库中的脚本文件")
     return folder, sub, args, work
 
 
@@ -184,6 +199,8 @@ def run_check(space, item, stop, limit=300):
     binary = agents._executable("codex")
     check(binary, "未找到 Codex，无法在沙箱核验")
     result = dict(repo=repo, path=path, argv=args, commit=space.starts[repo], exit=None)
+    if args[:2] == ["node", "--check"]:
+        result.update(syntaxOnly=True, note="仅检查 JavaScript 语法")
     with tempfile.TemporaryDirectory(prefix="oneiroi-check-") as temp, tempfile.TemporaryFile() as log:
         control = Path(temp).resolve()
         scratch = control / "tmp"
@@ -192,7 +209,7 @@ def run_check(space, item, stop, limit=300):
         home.mkdir()
         env = dict(runtime(scratch), CODEX_HOME=str(home))
         if not shutil.which(args[0], path=env["PATH"]):
-            return dict(result, note="找不到测试程序")
+            return dict(result, note=f"本机找不到 {args[0]}，未执行此项检查")
         cmd = [
             binary,
             "sandbox",
@@ -298,6 +315,8 @@ def receipt(task, result, commits, checks, parents):
         gap = "尚未从提交复测"
     elif not affected <= {row.get("repo") for row in checks}:
         gap = "仍有仓库缺少复测"
+    elif kind == "test" and not any(not row.get("syntaxOnly") for row in checks):
+        gap = "只检查了语法，独立复测还需要可执行测试"
     elif not content or not summary or type(result.get("needsExecution")) is not bool:
         gap = "缺少简报、摘要或核验说明"
     elif len(content) > 30000 or len(summary) > 1600:
@@ -311,6 +330,8 @@ def receipt(task, result, commits, checks, parents):
     )
     if gap:
         label += " · " + gap
+    elif checks and all(row.get("syntaxOnly") for row in checks):
+        label += " · 仅语法检查，未验证功能"
     lines = [content[:30000], "", "## 本机 Git 回执", "", label]
     for row in evidence:
         lines += ["", f"- {row['repository']} · {row['branch']}", f"  {row['base']} → {row['commit']}"]

@@ -205,6 +205,9 @@ class GitDelivery(unittest.TestCase):
             for cmd in (
                 dict(repo="r1", argv=["sh", "-c", "true"]),
                 dict(repo="r1", argv=["python3", "-c", "pass"]),
+                dict(repo="r1", argv=["node", "--check"]),
+                dict(repo="r1", argv=["node", "--check", "--version"]),
+                dict(repo="r1", argv=["node", "--check", "../r1/main.py"]),
                 dict(repo="r2", argv=["node", "--test"]),
                 dict(repo="r1", path="..", argv=["pytest"]),
             ):
@@ -225,6 +228,8 @@ class GitDelivery(unittest.TestCase):
             rows = [dict(key=k, repository=k, commit="tip", base="base", branch="name") for k in ("r1", "r2")]
             self.assertTrue(branch_cli.receipt(task, result, rows, runs, [])["needsExecution"])
         self.assertTrue(branch_cli.receipt(task, result, [], [], [])["needsExecution"])
+        syntax = [dict(repo="r1", exit=0, syntaxOnly=True)]
+        self.assertTrue(branch_cli.receipt(dict(kind="test"), result, [], syntax, [])["needsExecution"])
 
     def test_legacy_evidence_can_resume_and_failed_test_prevents_dependent_delivery(self):
         flow = self.start([dict(owner="dev", title="实现"), dict(owner="qa", title="复测")])
