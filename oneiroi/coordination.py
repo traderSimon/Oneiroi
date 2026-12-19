@@ -1,16 +1,18 @@
 """Event-driven project work. Every paid call is reserved before leaving the board transaction."""
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from contextvars import copy_context
 import json
 from uuid import uuid4
 
 import agents
 import allocation
+import branch_cli
+import branches
 import deliverables
 import inbox
 import profiles
-from board import apply, can_publish, check, current, message, now, required
+from board import apply, can_publish, check, current, message, now, required, task_mode
 from meeting import context
 from roster import ACTIVE, ROLES
 
@@ -77,6 +79,7 @@ class Coordination:
         self.version = data["teamVersion"]
         self.mail = meetings.inbox
         self.root = self.room.board.path.parent
+        self.snapshot_space = None
 
     @contextmanager
     def active(self):
@@ -98,7 +101,7 @@ class Coordination:
                                       profile=profiles.profile(ACTIVE.get(), role))
             t["job"]["stage"] = label
         def milestone(event, _):
-            if event not in ("waiting", "turn", "response", "reconnect"):
+            if event not in ("waiting", "turn", "response", "reconnect", "shell", "edit"):
                 return
             with self.active() as (_, topic):
                 entry = topic["progress"]["active"][token]
@@ -305,17 +308,66 @@ class Coordination:
                 dict(id=attempt, owner=role, version=topic["version"], started=now(),
                      profile=profiles.title(config), state="working"))
             team_note(topic, role, "开始处理「" + task["title"] + "」", "started")
+        workspace = nullcontext()
+        if self.snapshot_space:
+            name = branches.branch_name(self.pid, role, t["id"], x["id"], attempt)
+            workspace = branches.checkout(self.snapshot_space.repos, self.pid, self.cancel, branch=name,
+                                          role=role, parents=branches.predecessors(t, x), template=self.snapshot_space)
+            self.stage(task_id, attempt, f"{role} · 准备独立分支", branch=name)
+        with workspace as space:
+            self.execute(t, x, material, feedback, attempt, space)
+
+    def stage(self, task_id, attempt, label, **values):
+        with self.active() as (_, topic):
+            record = next(i for i in topic["tasks"] if i["id"] == task_id)["attempts"][-1]
+            check(record["id"] == attempt and record["state"] == "working", "任务已被替代")
+            topic["job"]["stage"] = label
+            record.update(stage=label, **values)
+
+    def git_delivery(self, space, t, task, attempt, result):
+        def stage(label, **values):
+            self.stage(task["id"], attempt, label, **values)
+        stage(f"{space.role} · 核对变更并创建本地提交")
+        commits = space.stage(result.get("files", []), t["id"], task)
+        checks = branch_cli.verify(space, result.get("checks", []), self.cancel, stage)
+        proof = branch_cli.receipt(task, result, commits, checks, space.inherited)
+        stage(f"{space.role} · 保存分支与复测结果",
+              git=dict(commits=[], checks=checks, parents=space.inherited, bases=space.describe()))
+        space.export(commits, self.cancel)
+        for row in commits:
+            with self.active() as (_, topic):
+                item = next(i for i in topic["tasks"] if i["id"] == task["id"])
+                record = item["attempts"][-1]
+                check(current(topic) and not item["done"] and record["id"] == attempt and
+                      item["owner"] == space.role and record["state"] == "working", "任务已被替代")
+                space.publish(row)
+                record["git"]["commits"].append(row)
+                team_note(topic, space.role,
+                          f'{row["repository"]} · {row["branch"]} · {row["commit"][:10]}', "commit")
+        return proof
+
+    def execute(self, t, x, material, feedback, attempt, space):
+        role, task_id = x["owner"], x["id"]
+        project = ACTIVE.get()
         ops = ["deliver", "blocked"]
         if project["autonomy"].get("talk"):
             ops.extend(["ask", "share"])
         if len(ROLES) >= 3:
             ops.append("meet")
-        if project.get("repositories") and project["autonomy"].get("sources"):
+        if not space and project.get("repositories") and project["autonomy"].get("sources"):
             ops.append("search")
         brief = {k: x[k] for k in ("id", "owner", "title", "version")}
         local = dict(material, 核验反馈=feedback, 补充材料=[])
+        if space:
+            brief.update(kind=x.get("kind", "按实际任务判断"), branch=space.branch)
+            local["已载入的提交"] = space.inherited
+            self.stage(task_id, attempt, f"{role} · 正在处理分支任务")
         if x.get("attempts"):
-            local["上次成果"] = x["attempts"][-1].get("file", {}).get("content", "")[:16000]
+            previous = next((a["file"]["content"] for a in reversed(x["attempts"]) if a.get("file")), "")
+            local["上次成果"] = previous[:16000]
+            if space and len(previous) > 16000:
+                (space.meta / "previous.txt").write_text(previous, encoding="utf-8")
+                local["上次成果全文"] = "可只读查阅 ../metadata/previous.txt，不能执行旧稿"
         read_file = False
         for step in range(3):
             with self.active() as (_, topic):
@@ -326,7 +378,8 @@ class Coordination:
             allowed = list(ops) if step < 2 else ["deliver", "blocked"]
             local["允许的操作"] = allowed
             local["最近同事消息"] = self.mail.recent(role)
-            result = self.call(role, f"{role} 正在产出成果", deliverables.produce, role, brief, local)
+            label = f"{role} · 在独立分支上工作" if space else f"{role} 正在产出成果"
+            result = self.call(role, label, deliverables.produce, role, brief, local)
             choice = result.get("action")
             check(choice in allowed, "本轮不支持该操作，请按授权范围完成任务")
             if choice in ("deliver", "blocked"):
@@ -348,8 +401,14 @@ class Coordination:
                 with self.active() as (_, topic):
                     team_note(topic, role, f"只读检索「{query}」，引用 {len(reply['matches'])} 处匹配。", "search")
             else:
-                reply = self.contact(role, result, material)
+                token = branches.CURRENT.set(self.snapshot_space)
+                try:
+                    reply = self.contact(role, result, material)
+                finally:
+                    branches.CURRENT.reset(token)
             local["补充材料"].append(dict(request=result, answer=reply))
+        if space and choice == "deliver":
+            result = self.git_delivery(space, t, x, attempt, result)
         with self.active() as (_, topic):
             task = next(i for i in topic["tasks"] if i["id"] == task_id)
             record = task["attempts"][-1]
@@ -361,6 +420,10 @@ class Coordination:
                 team_note(topic, role, record["detail"], "blocked", "pm")
                 return
             record["file"] = deliverables.store(self.root, role, attempt, result)
+            if space:
+                record["file"]["verification"] = result["verification"]
+            elif x.get("kind") in ("code", "test"):
+                record["file"].update(needsExecution=True, verification="分支开发已关闭，尚未验证代码")
             record.update(state="submitted", detail="已写入个人工作区，待 PM 核验")
             team_note(topic, role, record["file"]["summary"], "submitted")
         self.mail.post(role, "all", f"「{brief['title']}」已有可核对的文件。{record['file']['summary']}",
@@ -393,7 +456,14 @@ class Coordination:
             if item["state"] != "submitted":
                 continue
             evidence = item["file"]
+            proof = item.get("git")
+            if proof and self.snapshot_space:
+                for row in proof["commits"] + proof["parents"]:
+                    repo = next((r for r in self.snapshot_space.repos if r.id == row["repoId"]), None)
+                    check(repo, "提交来自已移除的仓库，请先复核")
+                    self.snapshot_space.import_ref(repo, row)
             inputs.append(dict(id=task["id"], attempt=item["id"], title=task["title"], owner=task["owner"],
+                               git=proof,
                                summary=evidence["summary"], verification=evidence["verification"],
                                needsExecution=evidence["needsExecution"], content=evidence["content"][:8000],
                                truncated=len(evidence["content"]) > 8000))
@@ -407,6 +477,7 @@ class Coordination:
         by_id = {required(r, "id", 96): r for r in rows}
         check(set(by_id) == {x["id"] for x in inputs}, "核验清单与本轮任务不一致")
         retry = []
+        overridden = []
         with self.active() as (topics, topic):
             check(current(topic), "决策已暂停")
             for original in inputs:
@@ -426,40 +497,108 @@ class Coordination:
                     team_note(topic, "pm", detail, "return", task["owner"])
                     retry.append((task, detail))
                 elif (verdict == "accept" and not original["truncated"] and not artifact["needsExecution"]
+                      and (not original["git"] or self.snapshot_space)
                       and artifact["format"] in ("md", "txt", "json", "csv")):
                     attempt.update(state="accepted", detail=detail)
                     evidence = artifact["summary"] + "\n文件 · " + artifact["path"] + "\nPM 核验 · " + detail
+                    if original["git"]:
+                        evidence += "\n" + artifact["verification"]
+                        for row in original["git"]["commits"]:
+                            evidence += f'\n{row["repository"]} · {row["branch"]} · {row["commit"][:12]}'
+                        evidence = evidence[:6000]
                     apply(topics, dict(action="complete", actor=task["owner"], id=t["id"],
                                        version=t["version"], task=task["id"], attempt=attempt["id"],
                                        evidence=evidence))
                 else:
                     if verdict == "accept":
-                        detail = "需另行核实实际执行或完整文件。模型仅提交了材料。"
+                        detail = (artifact["verification"] + " · 需补足执行证据或核对完整简报"
+                                  if original["git"] else "需另行核实实际执行或完整文件。模型仅提交了材料。")
+                        overridden.append(task["id"])
                     attempt.update(state="external", detail=detail)
                     team_note(topic, "pm", "待外部验证 · " + detail, "blocked", task["owner"])
             summary = required(result, "summary", 2000)
+            if overridden:
+                summary = "核验未通过 · " + "、".join(overridden) + " 仍需补足证据，具体见任务分工。"
             topic["progress"]["summary"] = summary
             team_note(topic, "pm", summary, "check")
         return retry
 
-    def work(self):
-        t, _ = self.snapshot("working", "分派任务")
-        items = [(x, "") for x in t["tasks"] if not x["done"] and
-                 (not x.get("attempts") or x["attempts"][-1]["state"] in ("working", "blocked", "revise"))]
+    def batch(self, items):
         self.produce(items)
         retry = self.verify(True)
         if retry:
             self.produce(retry)
             self.verify(False)
+
+    def work(self):
+        if self.snapshot_space:
+            self.resume_plan()
+        scheduled = set()
+        while True:
+            t, _ = self.snapshot("working", "分派任务")
+            items = []
+            for x in t["tasks"]:
+                if x["done"] or x["id"] in scheduled:
+                    continue
+                if not all(t["tasks"][n - 1]["done"] for n in x.get("after", [])):
+                    continue
+                last = (x.get("attempts") or [{}])[-1]
+                if last.get("state") in (None, "working", "blocked", "revise") or (
+                        self.snapshot_space and last.get("state") == "external"):
+                    items.append((x, last.get("detail", "")[:1000]))
+                elif last.get("state") == "submitted":
+                    scheduled.add(x["id"])
+            if not items and not any(not x["done"] and x.get("attempts") and
+                                     x["attempts"][-1]["state"] == "submitted" for x in t["tasks"]):
+                break
+            scheduled.update(x["id"] for x, _ in items)
+            self.batch(items)
         with self.active() as (_, topic):
             pending = [x for x in topic["tasks"] if not x["done"]]
+            ready = [x for x in pending if all(topic["tasks"][n - 1]["done"] for n in x.get("after", []))]
             phase = "done" if not pending else (
-                "external" if all(x.get("attempts") and x["attempts"][-1]["state"] == "external" for x in pending)
+                "external" if ready and all(x.get("attempts") and x["attempts"][-1]["state"] == "external" for x in ready)
                 else "blocked")
             topic["progress"]["phase"] = phase
             topic["job"] = None
 
+    def resume_plan(self):
+        t, context_data = self.snapshot("working", "核对分支任务与依赖")
+        targets = [x["id"] for x in t["tasks"] if not x["done"] and "kind" not in x and
+                   (x.get("attempts") or [{}])[-1].get("state") not in ("claimed", "submitted")]
+        if not targets:
+            return
+        context_data["需要补全"] = targets
+        context_data["已有回执"] = list(deliverables.summaries(t))
+        reply = self.call("pm", "PM 安排原任务的分支和复测顺序", deliverables.resume_plan,
+                          t["goal"], json.dumps(context_data, ensure_ascii=False))
+        rows = reply.get("tasks")
+        check(isinstance(rows, list) and len(rows) == len(targets) and all(isinstance(r, dict) for r in rows),
+              "PM 未完整指定原任务的分支和复测顺序，原有交付不变")
+        by_task = {required(row, "id", 96): row for row in rows}
+        check(set(by_task) == set(targets), "PM 返回的执行清单与待补全任务不一致")
+        with self.active() as (_, topic):
+            for i, task in enumerate(topic["tasks"], 1):
+                if task["id"] in by_task:
+                    spec = by_task[task["id"]]
+                    check("kind" in spec, "PM 没有说明原任务的执行方式")
+                    task.update(task_mode(spec, i))
+            team_note(topic, "pm", "已保留原分工，补充分支任务和复测顺序。", "plan")
+
     def run(self):
+        project = ACTIVE.get()
+        if not project["autonomy"].get("branches"):
+            return self.advance()
+        with self.active() as (_, t):
+            t["job"]["stage"] = "读取关联仓库的本地提交"
+        repos = branches.repositories(project)
+        with branches.checkout(repos, self.pid, self.cancel) as space:
+            self.snapshot_space = space
+            with self.active() as (_, t):
+                t["progress"]["repositories"] = space.describe()
+            self.advance()
+
+    def advance(self):
         seats = self.data["invited"]
         if seats:
             self.confer(self.data["actor"], seats, self.data["reason"])

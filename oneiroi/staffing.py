@@ -29,6 +29,8 @@ def inputs(data):
     mode = data.get("mode")
     check(mode in (*agents.MODES, "manual"), "请选择组队方式")
     paths = paths_for(data)
+    if mode == "codex" and profiles.policy(data.get("autonomy", {}))["branches"]:
+        check(paths, "请先关联有提交记录的 Git 仓库")
     refs = data.get("references", [])
     check(isinstance(refs, list) and len(refs) <= 5, "最多引用 5 段代码")
     refs = [required({"ref": ref}, "ref", 1000) for ref in refs]

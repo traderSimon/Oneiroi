@@ -19,6 +19,7 @@ function displayRepos(project) {
     ${btn('staff-browse', repos.length > 1 ? '跨仓检索' : '检索代码', 'text', '', 'search')}`
         : ''
     }
+    ${window.OneiroiGit.entry()}
     ${btn('staff-manage', repos.length ? '管理仓库' : '添加仓库', 'text', 'project', repos.length ? '' : 'folder')}</div>`
 }
 function manager(existing) {
@@ -42,7 +43,7 @@ function manager(existing) {
     <div class="spread repo-controls">${nativePicker() ? btn('repo-local', '浏览本机…', 'quiet', '', 'folder') : '<small>支持 HTTPS 和 SSH</small>'}${btn('repo-add', '添加到列表', 'outline', '', 'plus')}</div>
     <div id="repoList" aria-live="polite"></div>
     <label class="option" id="repoOpt"><input id="allowCodeSearch" type="checkbox" ${input.allowCodeSearch ? 'checked' : ''}>允许本团队的 MCP 成员只读检索这些仓库</label>
-    <small>开启后，检索到的文件名和代码片段可能进入已接入的模型。${existing ? '增减仓库后，任务中的自主检索需在「模型与权限」重新开启。移除仓库会保留本机文件和历史引用。' : '默认只给 PM 仓库名和目录概览，可单独选择要引用的代码。'}</small>`,
+    <small>开启后，检索到的文件名和代码片段可能进入已接入的模型。${existing ? '改变仓库范围会关闭分支开发和自主检索，已创建的分支仍保留。' : '默认只给 PM 仓库名和目录概览。可在「PM 权限」开启 Git 分支开发。'}</small>`,
     '保存仓库',
     async () => {
       if ($('#repo').value.trim()) {
@@ -66,14 +67,18 @@ function manager(existing) {
           allowCodeSearch
         })
         if (
-          db.project.autonomy.sources &&
+          (db.project.autonomy.sources || db.project.autonomy.branches) &&
           JSON.stringify(previous) !== JSON.stringify(saved.repositories.map((r) => r.path))
         ) {
-          toast('仓库范围已变更。可在「模型与权限」重新开启自主检索。')
+          toast('仓库范围已变更。可在「模型与权限」重新开启分支开发或自主检索。')
         }
         db.project.repositories = saved.repositories
         db.project.allowCodeSearch = allowCodeSearch
       } else {
+        if (JSON.stringify(previous) !== JSON.stringify(repos)) {
+          draft.autonomy.branches = false
+          draft.autonomy.sources = false
+        }
         if (previous.some((path) => !repos.includes(path)) && draft.references.length) {
           draft.references = []
           toast('仓库范围已缩小，请重新选择要分享的代码')

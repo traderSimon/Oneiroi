@@ -271,7 +271,7 @@ function taskCards(t, global = false) {
       (x) => `<div class="card">
     <div class="spread"><div class="row">${avatar(x.owner)}<b>${role(x.owner)}</b>${tag(t.status === 'decided' && x.done ? 'agree' : '', window.OneiroiDrive.taskState(t, x))}</div>
     ${!t.job && !x.done && t.status === 'decided' ? btn('complete', '登记交付', 'outline', `${t.id}/${x.id}`) : ''}</div>
-    <p>${esc(x.title)}</p>${window.OneiroiDrive.results(t, x)}${x.evidence ? `<small>交付证据 · ${esc(x.evidence)}</small>` : ''}
+    <p>${esc(x.title)}</p>${x.kind || x.after?.length ? `<small>${esc(x.id)} · ${{ code: '代码实现', test: '独立复测', report: '说明' }[x.kind] || '交付'}${x.after?.length ? ` · 依赖 ${x.after.map((n) => esc(`v${x.version}-${n}`)).join('、')}` : ''}</small>` : ''}${window.OneiroiDrive.results(t, x)}${x.evidence && !x.attempts?.at(-1)?.git ? `<small>交付证据 · ${esc(x.evidence)}</small>` : ''}
     ${global ? btn('topic', `${esc(t.title)} ↗`, 'text', t.id) : ''}</div>`
     )
     .join('')
@@ -542,6 +542,9 @@ async function handle(a, id, el) {
   }
   if (a.startsWith('drive-')) {
     return window.OneiroiDrive.handle(a, id)
+  }
+  if (a.startsWith('git-')) {
+    return window.OneiroiGit.handle(a, id)
   }
   if (a.startsWith('choices-')) {
     return window.OneiroiChoices.handle(a, el)
@@ -925,7 +928,7 @@ function organization(overview) {
         ├── identity.json  身份与边界
         ├── context.md     私人交接笔记
         └── workspace/     个人交付目录</pre>
-    <p>所有成员共享本项目的议题和已生效决策。个人目录与代码仓库分开，模型不会自动读笔记或修改代码。成员 ID 在项目内唯一。</p></details>
+    <p>成员共享本项目的议题和生效决策。开启分支开发后，代码在临时副本中处理，提交留在关联仓库的独立分支。个人笔记不会自动发给模型。</p></details>
     </div>`
 }
 function memberField(m = {}, edit = false, config) {

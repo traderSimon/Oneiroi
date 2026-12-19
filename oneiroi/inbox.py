@@ -7,6 +7,7 @@ from threading import Event, RLock, Thread
 from uuid import uuid4
 
 import agents
+import branches
 import profiles
 from board import check, current, now, required
 from roster import ACTIVE, ROLES
@@ -111,7 +112,7 @@ class Inbox:
                         daemon=True)
         try:
             with self.lock:
-                self.pending[key] = (cancel, worker, actor, to)
+                self.pending[key] = (cancel, worker, actor, to, project["autonomy"].get("branches"))
                 worker.start()
         except RuntimeError:
             with self.lock:
@@ -143,7 +144,11 @@ class Inbox:
         try:
             p = ACTIVE.get()
             ctx = self.briefing(role)
-            result = reply_to(role, author, body, json.dumps(ctx, ensure_ascii=False))
+            if p["autonomy"].get("branches"):
+                with branches.checkout(branches.repositories(p), p["id"], cancel):
+                    result = reply_to(role, author, body, json.dumps(ctx, ensure_ascii=False))
+            else:
+                result = reply_to(role, author, body, json.dumps(ctx, ensure_ascii=False))
             with self.registry.lock:
                 fresh = self.registry.load(p["id"])
                 check(not cancel.is_set() and fresh["autonomy"].get("talk"), "已停止自动答复")
@@ -166,8 +171,9 @@ class Inbox:
     def prune(self, project):
         active = {m["id"] for m in project["members"]} | {"human"}
         with self.lock:
-            for key, (cancel, _, a, b) in self.pending.items():
-                if not project["autonomy"].get("talk") or a not in active or b not in active:
+            for key, (cancel, _, a, b, reading) in self.pending.items():
+                if (not project["autonomy"].get("talk") or a not in active or b not in active
+                        or reading and not project["autonomy"].get("branches")):
                     cancel.set()
 
     def close(self):

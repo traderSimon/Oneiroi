@@ -298,3 +298,99 @@
     flex-basis: 100%;
   }
 }
+
+.git-record,
+.git-source,
+.git-history {
+  min-width: 0;
+  margin-top: 12px;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  overflow-wrap: anywhere;
+  background: var(--light);
+}
+.git-history .git-record {
+  margin: 8px 0 0;
+  border: 0;
+  border-radius: 0;
+  border-top: 1px solid var(--line);
+  padding: 8px 0 0;
+}
+.git-record .spread,
+.git-source .spread,
+#gitPreview .spread {
+  gap: 6px;
+  flex-wrap: wrap;
+  font-size: 13px;
+}
+.git-record button,
+#gitPreview button {
+  font-size: 12.5px;
+  padding: 4px;
+}
+.git-record code,
+.git-check code,
+.git-source code,
+#gitPreview code,
+.git-ref {
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: 12px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+.git-ref {
+  display: flex;
+  gap: 7px;
+  align-items: baseline;
+  margin: 8px 0;
+}
+.git-ref svg {
+  width: 14px;
+  height: 14px;
+  flex: none;
+  align-self: flex-start;
+  margin-top: 2px;
+}
+.git-check {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: baseline;
+  margin-top: 12px;
+}
+#gitSources {
+  margin: 18px 0;
+  min-width: 0;
+}
+#gitSources small,
+.git-history small,
+#gitPreview small {
+  display: block;
+  color: var(--muted);
+  font-size: 12.5px;
+  margin-top: 6px;
+  line-height: 1.6;
+}
+.git-patch {
+  max-height: 52vh;
+  overflow: auto;
+  font-size: 12px;
+  line-height: 1.6;
+  tab-size: 2;
+}
+#dialog:has(#gitPreview),
+#dialog:has(#gitSources) {
+  width: min(790px, 94vw);
+}
+.git-patch .insert {
+  color: var(--green);
+  background: color-mix(in srgb, var(--green) 7%, transparent);
+}
+.git-patch .delete {
+  color: var(--red);
+  background: color-mix(in srgb, var(--red) 7%, transparent);
+}
+.git-patch .hunk {
+  color: var(--muted);
+}

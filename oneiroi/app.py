@@ -12,6 +12,7 @@ import webbrowser
 from urllib.request import urlopen
 
 import agents
+import branches
 import profiles
 import code_search
 import deliverables
@@ -23,6 +24,7 @@ from remote_git import Imports
 
 ROOT = Path(__file__).resolve().parent
 ASSETS = {"/guide": ("guide.html","text/html"), "/": ("index.html", "text/html"), "/style.css": ("style.css", "text/css"),
+          "/branches.js": ("branches.js", "application/javascript"),
           "/drive.js": ("drive.js", "application/javascript"), "/drive.css": ("drive.css","text/css"),
           "/choices.js": ("choices.js", "application/javascript"), "/choices.css": ("choices.css","text/css"),
           "/repos.js": ("repos.js", "application/javascript"), "/staff.js": ("staff.js", "application/javascript"), "/theme.css": ("theme.css", "text/css"),
@@ -53,7 +55,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", mime + "; charset=utf-8")
         self.send_header("Content-Length", str(len(content)))
         self.send_header("Cache-Control", "no-store")
-        self.send_header("X-Oneiroi-Version", "0.4.1")
+        self.send_header("X-Oneiroi-Version", "0.5.0")
         self.send_header("X-Content-Type-Options", "nosniff")
         embedded = self.path == "/native"
         self.send_header("Cross-Origin-Resource-Policy", "cross-origin" if embedded else "same-origin")
@@ -187,6 +189,18 @@ class Handler(BaseHTTPRequestHandler):
                         waiting = service.schedule()["waiting"]
                         result["queuePosition"] = waiting.index(result["id"]) + 1 if result["id"] in waiting else 0
                 return self.send(dict(ok=True, **result))
+            if op in ("git_info", "git_diff"):
+                check(not self.member and data.get("actor") == "human", "只有负责人能在工作台查看本地仓库")
+                with registry.lock:
+                    p = registry.load(pid)
+                    if op == "git_diff":
+                        topics = registry.board(pid).read(metadata_only=True)
+                try:
+                    if op == "git_info":
+                        return self.send(dict(repositories=branches.info(p)))
+                    return self.send(branches.diff(p, topics, data))
+                except OSError:
+                    raise ValueError("无法读取本机仓库，请核对路径和权限") from None
             if op == "models_refresh":
                 check(data.get("actor") == "human", "请在工作台刷新模型列表")
                 return self.send(dict(ok=True, catalog=profiles.refresh()))

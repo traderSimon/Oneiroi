@@ -1,4 +1,4 @@
-"""Project boundaries and durable identities. No changes to the attached repository."""
+"""Project boundaries, durable identities and team-scoped authorizations."""
 import json
 from pathlib import Path
 import re
@@ -202,6 +202,7 @@ class Projects:
                  summary=str(data.get("summary",""))[:6000], kickoff=str(data.get("kickoff",""))[:6000],
                  created=now(), sample=False)
         p["autonomy"] = profiles.policy(data.get("autonomy", {}))
+        check(not p["autonomy"]["branches"] or repos, "请先关联有提交记录的 Git 仓库")
         choices = data.get("profiles", {})
         check(isinstance(choices, dict), "成员模型设置有误")
         p["profiles"] = {
@@ -276,10 +277,13 @@ class Projects:
             prior = project.get("repositories", [])
             check(data.get("previous") == [r["path"] for r in prior],
                   "仓库列表已变化，请刷新后重试")
-            if project["autonomy"].get("sources") and data["previous"] != [r["path"] for r in repos]:
+            changed = data["previous"] != [r["path"] for r in repos]
+            if changed and any(project["autonomy"].get(k) for k in ("sources", "branches")):
                 project["autonomy"]["sources"] = False
-                allocation.history(project, "仓库范围已变化，已关闭自主检索，需重新授权", actor="human")
+                project["autonomy"]["branches"] = False
+                allocation.history(project, "仓库范围已变化，已关闭自主检索和 Git 分支开发", actor="human")
                 if pid in self.services:
+                    self.services[pid].settings_changed(project)
                     self.services[pid].cancel_waiting("仓库范围已变化，已取消排队。请确认后继续。")
             project.update(repo_fields(repos, data.get("allowCodeSearch")))
             save_json(self.root / pid / "project.json", project)
@@ -311,6 +315,10 @@ class Projects:
                     changed.append(key)
                     p["profiles"][key] = selected
             rules = profiles.policy(data.get("autonomy", p["autonomy"]))
+            if rules["branches"] and "autonomy" in data:
+                check(p.get("repositories"), "请先关联有提交记录的 Git 仓库")
+                check(data.get("repositories") == [r["path"] for r in p["repositories"]],
+                      "仓库范围已变化，请重新确认 Git 分支开发权限")
             if changed or rules != p["autonomy"]:
                 p["autonomy"] = rules
                 allocation.history(p, "负责人更新了模型或 PM 调配权限", changed=changed, actor="human")

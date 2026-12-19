@@ -11,6 +11,7 @@ Object.assign(labels, {
   started: '开始处理',
   claim: '执行端接手',
   submitted: '提交文件',
+  commit: '本地提交',
   blocked: '待处理',
   check: '核验',
   return: '退回修订',
@@ -42,8 +43,13 @@ window.OneiroiDrive = (() => {
     blocked: '遇到阻塞',
     revise: '已退回'
   }
-  const cost =
-    '使用本机 Codex 额度。每次推进最多 24 次模型调用，可随时停止。仅发布团队内部决定，文件写入个人工作区，不运行生成的代码或改动仓库。'
+  const git = () => window.OneiroiGit.enabled()
+  const cost = () =>
+    `使用本机 Codex 额度。每次推进最多 24 次模型调用，可随时停止。${
+      git()
+        ? window.OneiroiGit.notice
+        : '当前只交付材料。要让员工写代码、运行测试，请在团队总览中开启分支开发。'
+    }`
   const toggle = (id, label, checked) =>
     `<label class="toggle"><input id="${id}" type="checkbox" ${checked ? 'checked' : ''}><i></i>${label}</label>`
   const auto = () => db.project.autonomy.autopilot && db.modes.codex
@@ -94,7 +100,14 @@ window.OneiroiDrive = (() => {
     if (t.tasks.some((x) => !x.done && x.attempts?.at(-1)?.state === 'claimed')) {
       return '已接手'
     }
-    if (t.tasks.every((x) => x.done || x.attempts?.at(-1)?.state === 'external')) {
+    if (
+      t.tasks.every(
+        (x) =>
+          x.done ||
+          x.after?.some((n) => !t.tasks[n - 1]?.done) ||
+          x.attempts?.at(-1)?.state === 'external'
+      )
+    ) {
       return '待外部验证'
     }
     return phases[t.progress?.phase] || '待执行'
@@ -152,8 +165,14 @@ window.OneiroiDrive = (() => {
     if (taken.length) {
       return `执行端已接手 ${taken.length} 项任务，等待提交证据。`
     }
-    if (outstanding.every((x) => x.attempts?.at(-1)?.state === 'external')) {
-      return '已提交材料。仍需执行端运行或提供外部证据，未计为完成。'
+    if (
+      outstanding
+        .filter((x) => (x.after || []).every((n) => t.tasks[n - 1]?.done))
+        .every((x) => x.attempts?.at(-1)?.state === 'external')
+    ) {
+      return git()
+        ? '仍有任务缺少验证证据。可让成员在分支中接着处理，保留原记录。'
+        : '已提交材料。可开启分支开发继续处理，或接入外部执行端。'
     }
     if (t.progress?.phase === 'blocked') {
       return '成员遇到阻塞，请在任务分工中查看具体原因。'
@@ -167,16 +186,33 @@ window.OneiroiDrive = (() => {
       t.status !== 'paused' &&
       (open(t) ||
         t.tasks.some(
-          (x) => !x.done && !['external', 'claimed'].includes(x.attempts?.at(-1)?.state)
+          (x) =>
+            !x.done &&
+            x.attempts?.at(-1)?.state !== 'claimed' &&
+            (git() || x.attempts?.at(-1)?.state !== 'external') &&
+            (x.after || []).every((n) => t.tasks[n - 1]?.done)
         ))
     )
   }
   function action(t) {
+    const resume =
+      t.status === 'decided' &&
+      t.tasks.some((x) => !x.done && ['external', 'blocked'].includes(x.attempts?.at(-1)?.state))
+    const enable =
+      resume && !t.job && !git() && db.project.repositories.length && db.modes.codex
+        ? btn('git-hub', '开启分支开发', 'outline', '', 'branch')
+        : ''
     if (!canStart(t)) {
-      return ''
+      return enable
     }
-    const title = t.progress?.question ? '答复 PM' : t.progress ? '继续推进' : '交给 PM 推进'
-    return btn('drive-start', title, 'primary', t.id, 'pm')
+    const title = t.progress?.question
+      ? '答复 PM'
+      : resume && git()
+        ? '在分支上继续'
+        : t.progress
+          ? '继续推进'
+          : '交给 PM 推进'
+    return enable + btn('drive-start', title, 'primary', t.id, 'pm')
   }
   const queueIndex = (t) => db.schedule.waiting.indexOf(t.id) + 1
   const queueHint = () =>
@@ -188,6 +224,8 @@ window.OneiroiDrive = (() => {
   const signals = {
     waiting: 'Codex 已启动',
     turn: '等待模型返回',
+    shell: '正在使用命令工具',
+    edit: '正在编辑代码',
     response: '已收到回复，等待调用结束',
     reconnect: '连接中断，正在重连'
   }
@@ -263,6 +301,7 @@ window.OneiroiDrive = (() => {
       <div class="drive-line"><div class="drive-text"><b>${running ? '<i class="live"></i>' : ''}${esc(explanation(t))}</b>${activeCall}
       ${p && !t.job?.queued ? `<small>${role(p.caller)} 发起 · ${p.used} / ${p.limit} 次调用${proof && !running ? ` · ${proof} / ${t.tasks.length} 项有文件` : ''}</small>` : ''}
       ${latest(t)}
+      ${p?.repositories?.length ? `<small>本轮基线 · ${p.repositories.map((r) => `${esc(r.repository)} ${esc(r.base.slice(0, 9))}`).join('　')}</small>` : ''}
       </div><div class="drive-actions">${t.job ? btn('meeting-stop', t.job.queued ? '取消排队' : '停止', 'outline', t.job.key, 'stop') : action(t)}
       ${proof && tab !== 'tasks' ? btn('tab', '查看产出', 'outline', 'tasks', 'paper') : ''}</div></div>
       ${waitDetails(t)}
@@ -328,6 +367,9 @@ window.OneiroiDrive = (() => {
     if (t.status !== 'decided') {
       return '待决策'
     }
+    if (x.after?.some((n) => !t.tasks[n - 1]?.done)) {
+      return '等待前置交付'
+    }
     if (record?.state === 'working' && !t.job) {
       return '已中断'
     }
@@ -341,6 +383,7 @@ window.OneiroiDrive = (() => {
       <div class="spread"><small>${esc(a.profile)} · ${stamp({ at: a.started })} · 执行 ${esc(a.id.slice(0, 8))}</small>
       ${a.file ? btn('drive-view', '查看文件', 'outline', `${t.id}/${a.version}/${x.id}/${a.id}`, 'paper') : ''}</div>
       ${a.file ? `<p>${esc(a.file.summary)}</p><small>${esc(a.file.verification)} · ${esc(a.file.format.toUpperCase())} · ${a.file.bytes} B</small>` : ''}
+      ${window.OneiroiGit.proof(a, t.job && a.id === x.attempts.at(-1).id)}
       ${a.detail ? `<small>${esc(a.detail)}</small>` : ''}
       ${a.state === 'external' && t.status === 'decided' && !x.done && a.id === x.attempts.at(-1).id ? btn('mcp', '接入执行端', 'text', x.owner, 'plug') : ''}</div>`
       )
@@ -477,7 +520,7 @@ window.OneiroiDrive = (() => {
       ${db.project.repositories.length ? toggle('grantSource', '允许只读检索仓库，相关代码摘录会发给模型', false) : ''}</div>`
           : ''
       }
-      ${queueHint()}<small>${cost}</small>`,
+      ${queueHint()}<small>${cost()}</small>`,
       first ? '授权并推进' : question ? '答复并继续' : '继续推进',
       async ({ response }) => {
         let v = db.project.teamVersion
@@ -504,7 +547,7 @@ window.OneiroiDrive = (() => {
     modal(
       '给 PM 一个想法',
       `${field('goal', '你想实现什么？', '', 5, '说出目标或约束，PM 会自己找人协作。')}
-       ${queueHint()}<small>${cost}</small>
+       ${queueHint()}<small>${cost()}</small>
        ${btn('manual-topic', '手动分工或关联已有决策', 'text')}`,
       '交给 PM',
       async ({ goal }) => {

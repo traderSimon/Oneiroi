@@ -1,11 +1,12 @@
 """Bounded independent review, then peer rebuttal, then PM minutes."""
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from contextlib import contextmanager, nullcontext
+from contextlib import contextmanager, nullcontext, ExitStack
 from contextvars import copy_context
 from threading import Thread, Event, RLock
 import json
 
 import agents
+import branches
 import allocation
 import profiles
 from board import apply, check, current, find, message, now, required
@@ -48,6 +49,7 @@ class Meetings:
         self.closing = False
         self.jobs = {}
         self.autonomous = set()
+        self.branch_jobs = set()
         self.lock = registry.lock if registry else RLock()
 
     def start(self, data, *, delegated=False):
@@ -89,10 +91,14 @@ class Meetings:
             self.jobs[key] = (cancel, worker)
             if data["job"] == "drive":
                 self.autonomous.add(key)
+            if (data["mode"] == "codex" and ctx.get(ACTIVE) and
+                    ctx.get(ACTIVE).get("autonomy", {}).get("branches")):
+                self.branch_jobs.add(key)
             worker.start()
         except Exception:
             self.jobs.pop(key, None)
             self.autonomous.discard(key)
+            self.branch_jobs.discard(key)
             with self.active(data, key) as (_, t):
                 t.update(job=None, error="无法启动工作线程")
                 if t.get("progress"):
@@ -162,10 +168,14 @@ class Meetings:
 
     def settings_changed(self, p):
         self.inbox.prune(p)
-        if not p["autonomy"].get("autopilot"):
-            with self.lock:
-                for key in self.autonomous:
-                    self.jobs[key][0].set()
+        with self.lock:
+            revoked = set()
+            if not p["autonomy"].get("autopilot"):
+                revoked.update(self.autonomous)
+            if not p["autonomy"].get("branches"):
+                revoked.update(self.branch_jobs)
+            for key in revoked:
+                self.jobs[key][0].set()
 
     def prune(self):
         with self.lock:
@@ -245,11 +255,15 @@ class Meetings:
     def run(self, data, key, cancel):
         mode, job = data["mode"], data["job"]
         reset = agents.CANCEL.set(cancel)
+        temporary = ExitStack()
         try:
             if job == "drive":
                 from coordination import Coordination
                 Coordination(self, data, key, cancel).run()
                 return
+            project = ACTIVE.get()
+            if mode == "codex" and project and project["autonomy"].get("branches"):
+                temporary.enter_context(branches.checkout(branches.repositories(project), project["id"], cancel))
             if job in ("plan", "team"):
                 self.lead(data, key)
                 if job == "team":
@@ -268,10 +282,10 @@ class Meetings:
                         ctx = context(topics, t, peers=round_no == 2)
                         t["job"]["stage"] = "第一轮 · 独立评审" if round_no == 1 else "第二轮 · 交叉回应异议"
                     with ThreadPoolExecutor(max_workers=3) as pool:
-                        def vote(person):
+                        def vote(person, prompt=ctx, goal=t["goal"]):
                             with self.active(data, key):
                                 pass
-                            return agents.review(mode, person, t["goal"], self.with_mail(mode, person, ctx))
+                            return agents.review(mode, person, goal, self.with_mail(mode, person, prompt))
                         pending = {pool.submit(copy_context().run, vote, r):r for r in reviewers}
                         failures = []
                         for future in as_completed(pending):
@@ -322,4 +336,6 @@ class Meetings:
             with self.lock:
                 self.jobs.pop(key, None)
                 self.autonomous.discard(key)
+                self.branch_jobs.discard(key)
                 self.dispatch()
+            temporary.close()

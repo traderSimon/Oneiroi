@@ -39,6 +39,19 @@ def role(name, extras=()):
     return name
 
 
+def task_mode(task, position):
+    values = {}
+    if "kind" in task:
+        check(task["kind"] in ("code", "test", "report"), "任务类型须为 code、test 或 report")
+        values["kind"] = task["kind"]
+    if "after" in task:
+        deps = task["after"]
+        check(isinstance(deps, list) and all(type(n) is int and 1 <= n < position for n in deps),
+              "任务依赖只能引用前面任务的序号，从 1 开始")
+        values["after"] = list(dict.fromkeys(deps))
+    return values
+
+
 def proposal(data, version):
     reviewers = data.get("reviewers")
     check(isinstance(reviewers, list) and reviewers, "至少邀请一名受影响的专业成员")
@@ -51,7 +64,8 @@ def proposal(data, version):
     for i, t in enumerate(tasks, 1):
         check(isinstance(t, dict), "无效的任务")
         items.append(dict(id=f"v{version}-{i}", title=required(t, "title", 256),
-                          owner=role(t.get("owner")), version=version, done=False, evidence=""))
+                          owner=role(t.get("owner")), version=version, done=False, evidence="",
+                          **task_mode(t, i)))
     return dict(reviewers=reviewers, tasks=items, version=version, reviews={}, status="review",
                 minutes=None, summary=required(data, "summary") if "summary" in data else data["goal"])
 

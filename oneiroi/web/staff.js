@@ -78,7 +78,8 @@ const defaultDraft = () => ({
     persistent: false,
     autopilot: true,
     talk: true,
-    sources: false
+    sources: false,
+    branches: false
   },
   auto: true
 })
@@ -128,7 +129,7 @@ function renderSidebar() {
   <nav>${nav('org', '团队总览')}${nav('team', '成员与身份', db.project.members.length)}${nav('inbox', '团队消息', pendingReplies || '')}${nav('pm', 'PM 跟进', db.topics.filter((t) => (t.progress?.question || t.error) && t.status !== 'paused').length || '')}${nav('tasks', '任务看板', countTasks() || '')}${nav('book', '知识库')}</nav>
   <div class="sidehead spread">议题与会议${btn('new', window.OneiroiDrive.auto() ? '<span class="sr">提个想法</span>' : '<span class="sr">新建议题</span>', '', '', 'plus')}</div>
   <div class="topic-links">${db.topics.map((t) => btn('topic', `<span class="dot ${t.job?.queued ? 'review' : t.error ? 'paused' : t.status}"></span><span class="topic-title">${esc(t.title)}</span>${t.job || t.error || t.progress?.question ? `<small>${esc(window.OneiroiDrive.status(t))}</small>` : ''}`, `nav recent ${view === 'room' && t.id === active ? 'active' : ''}`, t.id)).join('') || btn('new', window.OneiroiDrive.auto() ? '提个想法' : '新建议题', 'nav', '', 'plus')}</div>
-  <div class="bottom">${btn('mcp', '连接 MCP', 'nav', '', 'plug')}${nav('guide', '协作指南')}<div class="version row"><i class="dot online"></i><small>本机服务</small> <span>v0.4.1</span></div></div>`
+  <div class="bottom">${btn('mcp', '连接 MCP', 'nav', '', 'plug')}${nav('guide', '协作指南')}<div class="version row"><i class="dot online"></i><small>本机服务</small> <span>v0.5.0</span></div></div>`
   $('#sidebar').scrollTop = folded
 }
 function resetIntake() {
@@ -192,6 +193,10 @@ function chooseRepo(path, title) {
     setup()
   }
   draft ||= defaultDraft()
+  if (!window.OneiroiRepos.repoPaths(draft).includes(path)) {
+    draft.autonomy.branches = false
+    draft.autonomy.sources = false
+  }
   draft.repos = [...new Set([...window.OneiroiRepos.repoPaths(draft), path])]
   draft.repo = draft.repos[0]
   if (!draft.title) {
@@ -240,7 +245,7 @@ function composeProject() {
   </form>
   <div class="preferences">${model ? `<label class="toggle"><input id="direct" type="checkbox" ${d.auto ? 'checked' : ''}><i></i>自动建队</label>${d.mode === 'codex' ? window.OneiroiDrive.toggle('automatic', 'PM 自主推进', d.autonomy.autopilot) : ''}<span id="directHelp">${d.auto ? (d.autonomy.autopilot && d.mode === 'codex' ? '建队后自动协作 · 最多 24 次调用' : 'PM 有疑问时会先问你') : '先看分工，确认后再建队'}</span>` : '<span>手动设置岗位和交付内容，不调用模型。</span>'}
   <span class="keyhint">⌘ ↵ 发送</span></div>
-  ${d.repo ? `<div class="privacy">${icon('info')}<span>${model ? 'PM 将收到项目说明、仓库名和目录概览。' : '手动组队。'}${d.references.length ? '已选摘录会供 PM 和后续会议使用。' : ''}${d.allowCodeSearch ? '已允许 MCP 成员检索代码。' : '成员的 MCP 代码检索已关闭。'}</span></div>` : ''}
+  ${d.repo ? `<div class="privacy">${icon('info')}<span>${model ? 'PM 将收到项目说明、仓库名和目录概览。' : '手动组队。'}${d.references.length ? '已选摘录会供 PM 和后续会议使用。' : ''}${d.allowCodeSearch ? '已允许 MCP 成员检索代码。' : '成员的 MCP 代码检索已关闭。'}${d.mode === 'codex' && d.autonomy.branches ? `已开启分支开发。${window.OneiroiGit.notice}` : ''}</span></div>` : ''}
   <div class="ideas">${examples.map(([ico, name], n) => btn('staff-example', name, 'idea', n, ico)).join('')}</div>
   <div class="inlineError" role="alert" hidden></div>
   </section>`
@@ -612,6 +617,8 @@ async function handleIntake(a, id, el) {
     draft.repos = []
     draft.references = []
     draft.allowCodeSearch = false
+    draft.autonomy.sources = false
+    draft.autonomy.branches = false
     return renderIntake()
   }
   if (a === 'staff-cite' || a === 'staff-browse') {
@@ -717,6 +724,7 @@ document.addEventListener('change', (e) => {
       draft.autonomy.autopilot = e.target.checked
       if (!e.target.checked) {
         draft.autonomy.sources = false
+        draft.autonomy.branches = false
       }
     }
     $('#directHelp').textContent = draft.auto

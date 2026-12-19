@@ -132,8 +132,10 @@ window.OneiroiChoices = (() => {
     }
     if (el.id === 'permAuto') {
       $('#permSources').disabled = !el.checked
+      $('#permBranches').disabled = !el.checked || $('#permBranches').dataset.empty === 'true'
       if (!el.checked) {
         $('#permSources').checked = false
+        $('#permBranches').checked = false
       }
     }
     if (el.id === 'permTuning') {
@@ -155,14 +157,15 @@ window.OneiroiChoices = (() => {
       change(input)
     }
   })
-  function rules(settings) {
+  function rules(settings, repos = db.project.repositories) {
     const item = (id, title, explainer, enabled, disabled = false) => `<label class="rule-row">
     <span><b>${title}</b><small>${explainer}</small></span>
-    <span class="toggle"><input type="checkbox" id="${id}" aria-label="${title}" ${enabled ? 'checked' : ''} ${disabled ? 'disabled' : ''}><i></i></span></label>`
+    <span class="toggle"><input type="checkbox" id="${id}" data-empty="${!repos.length}" aria-label="${title}" ${enabled ? 'checked' : ''} ${disabled ? 'disabled' : ''}><i></i></span></label>`
     return `<section class="rule-box">
       ${item('permAuto', 'PM 自主推进', '新想法和启动议题可自动开会、修订、发布内部决定并交付材料。相关成员可召集，每次最多 24 次模型调用。', settings.autopilot)}
       ${item('permTalk', '同事直接交流与自动答复', '不依赖会议。每个定向问题调用收件人一次。普通消息随时可发。', settings.talk)}
-      ${item('permSources', '执行任务时只读检索代码', '允许在本团队关联仓库内搜索，并把匹配摘录发给 Codex。不会改写仓库。', settings.sources, !settings.autopilot)}
+      ${item('permBranches', 'Git 分支开发', repos.length ? `范围为本团队的 ${repos.length} 个仓库。${window.OneiroiGit.notice}` : '先添加 Git 仓库，再开启分支开发。', settings.branches, !settings.autopilot || !repos.length)}
+      ${item('permSources', '执行任务时只读检索代码', '关闭分支开发时，成员仍可按关键词检索并把匹配摘录发给 Codex。', settings.sources, !settings.autopilot)}
       ${item('permStaffing', '按议题增减员工', 'PM 可以补充岗位、调离空闲成员。未交付和待评审事项需要先交接。', settings.staffing)}
       ${item('permTuning', '为员工选择模型和推理强度', '组队和重新拆解议题时按任务分配。你锁定的配置始终保留。', settings.tuning)}
       ${item('permPersistent', '允许 PM 为员工开启持续模式', '只对受委托的员工生效，不影响 PM 自己。长时调用可能增加用量。', settings.persistent, !settings.tuning)}
@@ -173,6 +176,7 @@ window.OneiroiChoices = (() => {
       autopilot: $('#permAuto').checked,
       talk: $('#permTalk').checked,
       sources: $('#permSources').checked,
+      branches: $('#permBranches').checked,
       staffing: $('#permStaffing').checked,
       tuning: $('#permTuning').checked,
       persistent: $('#permPersistent').checked
@@ -194,6 +198,7 @@ window.OneiroiChoices = (() => {
       action: 'project_profiles',
       actor: 'human',
       teamVersion: db.project.teamVersion,
+      repositories: db.project.repositories.map((r) => r.path),
       profiles: values,
       autonomy: explicit
     })
@@ -328,7 +333,7 @@ window.OneiroiChoices = (() => {
     if (action === 'choices-rules') {
       modal(
         'PM 权限',
-        `<p>你决定 PM 可以自行处理哪些事。建队后也可以在「模型与权限」里更改。</p>${rules(draft.autonomy)}${source()}`,
+        `<p>你决定 PM 可以自行处理哪些事。建队后也可以在「模型与权限」里更改。</p>${rules(draft.autonomy, draft.repos)}${source()}`,
         '保存权限',
         () => {
           draft.autonomy = readRules()
