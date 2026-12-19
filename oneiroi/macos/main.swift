@@ -112,7 +112,7 @@ final class Workbench: NSObject, NSApplicationDelegate, WKNavigationDelegate, WK
                     guard response.statusCode == 200,
                           (try? JSONDecoder().decode([String:String].self, from: data)) == ["app":"oneiroi"]
                     else { return self.fail("本机 19827 端口正被其他服务使用。") }
-                    guard response.value(forHTTPHeaderField: "X-Oneiroi-Version") == "0.3.0"
+                    guard response.value(forHTTPHeaderField: "X-Oneiroi-Version") == "0.4.0"
                     else { return self.fail("检测到其他版本的团队服务，请先退出旧版本，再打开 Oneiroi。") }
                     self.webView.load(URLRequest(url: origin, cachePolicy: .reloadIgnoringLocalCacheData))
                 } else if let child = self.child, !child.isRunning, child.terminationStatus != 0 {

@@ -14,7 +14,8 @@ from urllib.request import urlopen
 import agents
 import profiles
 import code_search
-from board import required, check
+import deliverables
+from board import required, check, find
 from projects import Projects, inspect_repo, inspect_repositories, paths_for, validate
 from roster import HOME, ROLES
 from staffing import Staffing
@@ -22,6 +23,7 @@ from remote_git import Imports
 
 ROOT = Path(__file__).resolve().parent
 ASSETS = {"/guide": ("guide.html","text/html"), "/": ("index.html", "text/html"), "/style.css": ("style.css", "text/css"),
+          "/drive.js": ("drive.js", "application/javascript"), "/drive.css": ("drive.css","text/css"),
           "/choices.js": ("choices.js", "application/javascript"), "/choices.css": ("choices.css","text/css"),
           "/repos.js": ("repos.js", "application/javascript"), "/staff.js": ("staff.js", "application/javascript"), "/theme.css": ("theme.css", "text/css"),
           "/ui.js": ("ui.js", "application/javascript"), "/mark.svg": ("mark.svg", "image/svg+xml")}
@@ -51,7 +53,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", mime + "; charset=utf-8")
         self.send_header("Content-Length", str(len(content)))
         self.send_header("Cache-Control", "no-store")
-        self.send_header("X-Oneiroi-Version", "0.3.0")
+        self.send_header("X-Oneiroi-Version", "0.4.0")
         self.send_header("X-Content-Type-Options", "nosniff")
         embedded = self.path == "/native"
         self.send_header("Cross-Origin-Resource-Policy", "cross-origin" if embedded else "same-origin")
@@ -109,13 +111,13 @@ class Handler(BaseHTTPRequestHandler):
                 registry = self.server.projects
                 intakes = self.server.staffing.listing() if not self.member else []
                 with registry.lock:
-                    topics = registry.board(pid).read()
+                    topics = registry.board(pid).read(metadata_only=True)
                     project = registry.load(pid)
                     if self.member:
                         check(self.member in ROLES, "该成员已离队")
                         return self.send(dict(topics=topics))
                     return self.send(dict(topics=topics, roles=dict(ROLES), modes=agents.available(),
-                            catalog=profiles.catalog(), project=project, intakes=intakes, home=str(registry.home), projects=registry.listing(), directory=str(registry.root/pid),
+                            catalog=profiles.catalog(), mail=registry.service(pid).inbox.items(), project=project, intakes=intakes, home=str(registry.home), projects=registry.listing(), directory=str(registry.root/pid),
                             python=sys.executable, adapter=str(ROOT / "team_mcp.py")))
             except ValueError as exc:
                 return self.send({"error":str(exc)},400)
@@ -137,11 +139,50 @@ class Handler(BaseHTTPRequestHandler):
             pid = self.headers.get("X-Oneiroi-Project","demo")
             op = data.get("action")
             if self.member:
-                allowed = ["project_code_search", "message", "review", "complete", "draft", "pause"]
+                allowed = ["project_code_search", "message", "review", "complete", "draft", "pause",
+                           "inbox_send", "inbox_read", "meeting_request", "task_claim", "artifact_read"]
                 if self.member == "pm":
                     allowed.extend(["open", "revise", "publish", "team_state", "team_adjust"])
                 if op not in allowed or self.member != data.get("actor"):
                     return self.send({"error":"该操作不属于当前成员"}, 403)
+            if op in ("inbox_read", "inbox_send", "inbox_stop", "meeting_request", "drive", "idea", "task_claim", "artifact_read"):
+                with registry.lock:
+                    service = registry.service(pid)
+                    p = registry.load(pid)
+                    actor = self.member or "human"
+                    check(actor == data.get("actor") and (not self.member or actor in ROLES), "请确认团队身份")
+                    if op == "artifact_read":
+                        topic = find(service.board.read(), data.get("id"))
+                        result = deliverables.read(topic, data, operator=not self.member)
+                    elif op == "inbox_read":
+                        result = service.inbox.items(actor, data.get("before", 0), 12 if self.member else 60)
+                    elif op == "inbox_send":
+                        result = dict(id=service.inbox.send(data))
+                    elif op == "inbox_stop":
+                        service.inbox.stop(required(data, "id", 32))
+                        result = {}
+                    elif op == "task_claim":
+                        check(self.member, "仅成员执行端可接手")
+                        result = service.board.claim(data)
+                    elif op == "meeting_request":
+                        check(self.member, "仅接入本项目的成员可以发起")
+                        result = dict(id=registry.begin(pid, data.get("id"), data.get("version"), actor,
+                                                       required(data, "reason", 1600), invited=data.get("invite"), member=True))
+                    else:
+                        check(p["teamVersion"] == data.get("teamVersion"), "团队设置已更新，请刷新重试")
+                        check(p["autonomy"].get("autopilot"), "请先授权 PM 自主推进")
+                        if op == "idea":
+                            goal = required(data, "goal")
+                            key = service.board.act(dict(actor="human", action="open",
+                                title=(str(data.get("title") or "").strip() or goal.splitlines()[0])[:100],
+                                goal=goal, reviewers=[next(k for k in ROLES if k != "pm")],
+                                tasks=[dict(owner="pm",title="按目标安排首轮工作")], depends=data.get("depends", [])))
+                            registry.begin(pid, key, 1, "pm", "接到新想法，按需组织并交付", kickoff=True)
+                        else:
+                            key = registry.begin(pid, data.get("id"), data.get("version"), actor,
+                                "结合目前已知的需求、讨论和异议推进工作", answer=data.get("answer", ""))
+                        result = dict(id=key)
+                return self.send(dict(ok=True, **result))
             if op == "models_refresh":
                 check(data.get("actor") == "human", "请在工作台刷新模型列表")
                 return self.send(dict(ok=True, catalog=profiles.refresh()))

@@ -26,7 +26,14 @@ flowchart TB
   Local --> Search["用户选取摘录或授权 MCP 只读检索"]
   Remote --> Search
   Search --> Intake
+  Server --> Mail["团队消息 · 同事直接收发"]
+  Mail -->|定向提问| CLI
   Server --> Meetings["PM 规划与会议调度"]
+  Meetings --> Drive["自主推进 · 修订与核验"]
+  Drive --> Mail
+  Search -->|另行授权| Drive
+  Drive --> Files["成员工作区 · 文件快照与执行编号"]
+  Drive --> CLI
   Meetings --> CLI["Codex 或 Claude Code<br/>临时目录、按次调用"]
   CLI --> Check["版本、会议编号、状态检查"]
   Check --> Registry
@@ -39,8 +46,8 @@ flowchart TB
 | 项目             | `project.json`              | 目标、仓库、检索授权、分工、摘录、成员模型、调配权限、团队版本和调配历史 |
 | 身份             | `people/<id>/identity.json` | 项目 ID、职责 ID、专业岗位、交付边界和当前 Codex 设置                    |
 | 交接             | `people/<id>/context.md`    | 操作者或外部 Agent 可编辑的个人笔记，不自动进入模型上下文                |
-| 资料             | `people/<id>/workspace/`    | 存放该成员的工作材料，自行管理文件                                       |
-| 会议、任务、知识 | `board.sqlite3`             | 议题、定向消息、独立意见、纪要、决策、任务与版本历史                     |
+| 资料             | `people/<id>/workspace/`    | 按执行编号保存工作文件，不在这里执行生成的代码                           |
+| 会议、任务、知识 | `board.sqlite3`             | `board` 保存议题、评审、交付快照和历史，`inbox` 分页保存日常消息         |
 | 代码             | 原本的仓库或工作树          | 仍由桌面端或编码 Agent 管理。成员资料目录不替代 Git 工作树               |
 
 ```text
@@ -73,11 +80,12 @@ flowchart TB
 
 - **PM 组队**读取项目名称、说明、问答、仓库名、摘要和用户主动选择的代码摘录。每仓库只列前两层、至多 65 个受跟踪的目录名。仓库名和目录也可能敏感，选择前请核对。授权链接和验证码不会进入模型上下文。
 - **多仓库检索**按项目核对 MCP 成员凭据。开关默认关闭，外部工具不得指定未关联路径。参见[范围和操作示例](repositories.md)。
+- **会外答复**只在已获授权并明确要求答复时调用一次收件人的 Codex。使用本人的职责、团队背景、可见的近期往来、近期生效决策和本人的任务摘要。普通消息不会启动模型。
 - **独立评审**读本人的项目身份、目录概览、所选代码快照、目标、方案、职责、任务、当前版本最近十条普通讨论及明确引用的生效决策。不会把同轮其他人的投票作为首轮输入。
 - **交叉评审**加入同一轮的各领域意见，要求指出依据和未解决的问题。PM 纪要保留分歧。
 - **PM 调配**读取本团队的在岗分工、未结事项、离队 ID、授权和可选配置。调用模型时释放锁，提交时重新检查 `teamVersion`、员工锁定状态及最新的任务和评审。配置和历史保存在 `project.json`，每次运行使用当次选定的配置。外部 PM 也能用 `team_state` 和 `team_adjust` 执行[相同的授权流程](pm-controls.md)。
-- **外部 MCP 成员**可查 `my_tasks`、`knowledge_search`、`discussion_read`、`decision_history`。默认搜索排除草稿，显式开启 `include_drafts` 才能查未核实材料。普通聊天是共享记录，定向收件不等于私聊。
-- **交付**要求当前决策仍生效。任务关联的版本失效，迟到的模型结果和旧证据不能改变新决策。人工代录属于本机操作者权限。
+- **外部 MCP 成员**可查 `my_tasks`、`knowledge_search`、`discussion_read`、`decision_history`。默认搜索排除草稿，显式开启 `include_drafts` 才能查未核实材料。议题留言全队共享。独立的 `inbox_read` 只返回本人收发和全体通知。本机操作者能看全队消息。
+- **交付**要求当前决策仍生效。工作台轮询只带文件摘要，正文按议题、版本、任务和执行编号读取。PM 核验每份材料最多读取 8000 字，超长文件单独验证。MCP 成员可分段读取当前版本的文件。用 `task_claim` 接手后，迟到的旧回执不能提交。人工代录属于本机操作者权限。
 
 ## 组队中断时如何恢复
 
@@ -108,16 +116,17 @@ stateDiagram-v2
 
 ## 从哪里改代码
 
-| 目标                      | 源码                                                                                                                     |
-| ------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
-| Orca 桌面主进程与渲染入口 | [服务生命周期](../../src/main/startup/oneiroi-service.ts) · [团队面板](../../src/renderer/src/app-shell/OneiroiTeam.tsx) |
-| 精简原生 App              | [Mac 客户端](../macos/main.swift)                                                                                        |
-| 项目、身份与数据目录      | [projects.py](../projects.py) · [roster.py](../roster.py)                                                                |
-| 模型目录与 PM 调配校验    | [profiles.py](../profiles.py) · [allocation.py](../allocation.py)                                                        |
-| 组队对话与模型状态        | [staffing.py](../staffing.py) · [pm_cli.py](../pm_cli.py)                                                                |
-| 仓库导入与检索            | [remote_git.py](../remote_git.py) · [code_search.py](../code_search.py)                                                  |
-| 并发和状态机              | [board.py](../board.py) · [meeting.py](../meeting.py)                                                                    |
-| 调用模型与 MCP            | [agents.py](../agents.py) · [team_mcp.py](../team_mcp.py)                                                                |
-| 界面、管理图解            | [ui.js](../web/ui.js) · [guide.html](../web/guide.html)                                                                  |
+| 目标                      | 源码                                                                                                                                  |
+| ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
+| Orca 桌面主进程与渲染入口 | [服务生命周期](../../src/main/startup/oneiroi-service.ts) · [团队面板](../../src/renderer/src/app-shell/OneiroiTeam.tsx)              |
+| 精简原生 App              | [Mac 客户端](../macos/main.swift)                                                                                                     |
+| 项目、身份与数据目录      | [projects.py](../projects.py) · [roster.py](../roster.py)                                                                             |
+| 模型目录与 PM 调配校验    | [profiles.py](../profiles.py) · [allocation.py](../allocation.py)                                                                     |
+| 组队对话与模型状态        | [staffing.py](../staffing.py) · [pm_cli.py](../pm_cli.py)                                                                             |
+| 仓库导入与检索            | [remote_git.py](../remote_git.py) · [code_search.py](../code_search.py)                                                               |
+| 并发和状态机              | [board.py](../board.py) · [meeting.py](../meeting.py)                                                                                 |
+| 自主推进、团队消息与交付  | [coordination.py](../coordination.py) · [inbox.py](../inbox.py) · [deliverables.py](../deliverables.py) · [drive.js](../web/drive.js) |
+| 调用模型与 MCP            | [agents.py](../agents.py) · [team_mcp.py](../team_mcp.py)                                                                             |
+| 界面、管理图解            | [ui.js](../web/ui.js) · [guide.html](../web/guide.html)                                                                               |
 
-当前数据模型面向单机小团队。每次写入使用 SQLite 事务更新整个项目文档。长历史需要分页或拆表。当前没有多用户权限系统、分布式队列或自动影响分析。备份前先停止服务，再复制整个项目目录。
+当前数据模型面向单机小团队。每次议题写入使用 SQLite 事务更新整份议题记录。消息独立逐行保存，议题长历史仍需进一步拆表。当前没有多用户权限系统、分布式队列或自动影响分析。备份前先停止服务，再复制整个项目目录。

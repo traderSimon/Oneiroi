@@ -42,7 +42,7 @@ function manager(existing) {
     <div class="spread repo-controls">${nativePicker() ? btn('repo-local', '浏览本机…', 'quiet', '', 'folder') : '<small>支持 HTTPS 和 SSH</small>'}${btn('repo-add', '添加到列表', 'outline', '', 'plus')}</div>
     <div id="repoList" aria-live="polite"></div>
     <label class="option" id="repoOpt"><input id="allowCodeSearch" type="checkbox" ${input.allowCodeSearch ? 'checked' : ''}>允许本团队的 MCP 成员只读检索这些仓库</label>
-    <small>开启后，检索到的文件名和代码片段可能进入已接入的模型。${existing ? '移除仓库不会删除本机文件或历史引用。' : '默认只给 PM 仓库名和目录概览，可单独选择要引用的代码。'}</small>`,
+    <small>开启后，检索到的文件名和代码片段可能进入已接入的模型。${existing ? '增减仓库后，任务中的自主检索需在「模型与权限」重新开启。移除仓库会保留本机文件和历史引用。' : '默认只给 PM 仓库名和目录概览，可单独选择要引用的代码。'}</small>`,
     '保存仓库',
     async () => {
       if ($('#repo').value.trim()) {
@@ -65,6 +65,12 @@ function manager(existing) {
           previous,
           allowCodeSearch
         })
+        if (
+          db.project.autonomy.sources &&
+          JSON.stringify(previous) !== JSON.stringify(saved.repositories.map((r) => r.path))
+        ) {
+          toast('仓库范围已变更。可在「模型与权限」重新开启自主检索。')
+        }
         db.project.repositories = saved.repositories
         db.project.allowCodeSearch = allowCodeSearch
       } else {

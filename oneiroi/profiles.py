@@ -11,7 +11,7 @@ from threading import Lock
 from board import check
 
 LEVELS = ("minimal", "low", "medium", "high", "xhigh", "max", "ultra", "persistent")
-DEFAULT_POLICY = dict(staffing=False, tuning=False, persistent=False)
+DEFAULT_POLICY = dict(staffing=False, tuning=False, persistent=False, autopilot=False, talk=False, sources=False)
 DEFAULT_CATALOG = [dict(id="", name="Codex 默认模型", efforts=["low", "medium", "high"], default="medium")]
 _guard = Lock()
 _cache = None
@@ -103,6 +103,7 @@ def policy(raw):
     check(isinstance(raw, dict), "缺少 PM 调配权限")
     rules = {key: raw.get(key) is True for key in DEFAULT_POLICY}
     rules["persistent"] = rules["persistent"] and rules["tuning"]
+    rules["sources"] = rules["sources"] and rules["autopilot"]
     return rules
 
 

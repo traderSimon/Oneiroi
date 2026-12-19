@@ -130,6 +130,12 @@ window.OneiroiChoices = (() => {
     if (el.matches('select[data-run],input[data-run]')) {
       change(el)
     }
+    if (el.id === 'permAuto') {
+      $('#permSources').disabled = !el.checked
+      if (!el.checked) {
+        $('#permSources').checked = false
+      }
+    }
     if (el.id === 'permTuning') {
       $('#permPersistent').disabled = !el.checked
       if (!el.checked) {
@@ -154,6 +160,9 @@ window.OneiroiChoices = (() => {
     <span><b>${title}</b><small>${explainer}</small></span>
     <span class="toggle"><input type="checkbox" id="${id}" aria-label="${title}" ${enabled ? 'checked' : ''} ${disabled ? 'disabled' : ''}><i></i></span></label>`
     return `<section class="rule-box">
+      ${item('permAuto', 'PM 自主推进', '新想法和启动议题可自动开会、修订、发布内部决定并交付材料。相关成员可召集，每次最多 24 次模型调用。', settings.autopilot)}
+      ${item('permTalk', '同事直接交流与自动答复', '不依赖会议。每个定向问题调用收件人一次。普通消息随时可发。', settings.talk)}
+      ${item('permSources', '执行任务时只读检索代码', '允许在本团队关联仓库内搜索，并把匹配摘录发给 Codex。不会改写仓库。', settings.sources, !settings.autopilot)}
       ${item('permStaffing', '按议题增减员工', 'PM 可以补充岗位、调离空闲成员。未交付和待评审事项需要先交接。', settings.staffing)}
       ${item('permTuning', '为员工选择模型和推理强度', '组队和重新拆解议题时按任务分配。你锁定的配置始终保留。', settings.tuning)}
       ${item('permPersistent', '允许 PM 为员工开启持续模式', '只对受委托的员工生效，不影响 PM 自己。长时调用可能增加用量。', settings.persistent, !settings.tuning)}
@@ -161,6 +170,9 @@ window.OneiroiChoices = (() => {
   }
   function readRules() {
     return {
+      autopilot: $('#permAuto').checked,
+      talk: $('#permTalk').checked,
+      sources: $('#permSources').checked,
       staffing: $('#permStaffing').checked,
       tuning: $('#permTuning').checked,
       persistent: $('#permPersistent').checked
@@ -197,7 +209,7 @@ window.OneiroiChoices = (() => {
       '模型与 PM 权限',
       `<div class="admin-profiles">
       ${heading(p.members.find((m) => m.id === 'pm'))}
-      <small>组队后的 PM 调配、议题规划和纪要都沿用此设置。更改对下一次运行生效。</small>
+      <small>PM 规划、调配、核验和纪要都沿用此设置。运行中改动团队配置将中止当前自主推进。</small>
       ${rules(p.autonomy)}
       <h3>员工 · ${p.members.length - 1}</h3>
       <small>手动修改会锁定该员工的设置。重新开启「由 PM 调配」即可交还权限。</small>

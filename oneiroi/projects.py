@@ -23,6 +23,12 @@ SAMPLES = {
 }
 
 
+def clarifications(replies):
+    return [dict(question=r["question"], answer=r["answer"],
+                 options={str(i): v for i, v in enumerate(r.get("options", []), 1)})
+            for r in replies if isinstance(r, dict) and "answer" in r and "question" in r]
+
+
 def sample_members():
     result = [PM.copy()]
     for key, title in DEFAULTS.items():
@@ -137,6 +143,7 @@ class Projects:
         self.root = self.home / "projects"
         self.lock = RLock()
         self.services = {}
+        self.answers = {}
         path = self.root / "demo" / "project.json"
         if not path.exists():
             project = dict(id="demo", title="支付与履约" if demo else "本地团队", brief="在重复通知下保证履约正确。" if demo else "本机协作空间",
@@ -184,6 +191,8 @@ class Projects:
             if not context.exists():
                 write(context, f"# {member['name']} 的项目笔记\n\n可在这里记录个人交接事项，不作为团队决策。\n")
         save_json(base / "project.json", p)
+        if p["id"] in self.services:
+            self.services[p["id"]].settings_changed(p)
 
     def create(self, data, *, project_id=None, inspected=None):
         repos = inspected if inspected is not None else inspect_repositories(paths_for(data))
@@ -202,6 +211,8 @@ class Projects:
         p["profiles"]["pm"] = profiles.normalize(data.get("pmProfile", profiles.default(True)), True)
         with self.lock, tempfile.TemporaryDirectory(dir=self.root) as staging:
             base = Path(staging) / p["id"]
+            if project_id and data.get("replies"):
+                p["intakeAnswers"] = self.answers[project_id] = clarifications(data["replies"])
             self.persist(p, Path(staging))
             if p["kickoff"]:
                 experts=[m for m in p["members"] if m["id"]!="pm"]
@@ -218,7 +229,10 @@ class Projects:
         return p
 
     def load(self, pid):
-        return select_project(pid, self.home)
+        p = select_project(pid, self.home)
+        if pid in self.answers:
+            p["intakeAnswers"] = self.answers[pid]
+        return p
 
     def listing(self):
         seen = []
@@ -237,6 +251,24 @@ class Projects:
     def board(self,pid):
         return self.service(pid).board
 
+    def begin(self, pid, topic, version, actor, reason, *, kickoff=False, answer="", invited=None, member=False):
+        with self.lock:
+            service = self.service(pid)
+            p = self.load(pid)
+            check(p["autonomy"].get("autopilot"), "未授权 PM 自主推进")
+            data = dict(actor=actor, id=topic, version=version, mode="codex", job="drive", member=member,
+                        reason=reason, answer=answer, invited=invited or [], teamVersion=p["teamVersion"])
+            try:
+                return service.start(data, delegated=True)
+            except (ValueError, RuntimeError) as exc:
+                if not kickoff:
+                    raise
+                with service.board.transaction() as topics:
+                    for item in topics:
+                        if item["id"] == topic and not item["job"] and item["version"] == version:
+                            item["error"] = "已保留议题，自动推进未能启动。" + str(exc)[:160]
+                return topic
+
     def repositories(self, pid, data):
         repos = inspect_repositories(paths_for(data))
         with self.lock:
@@ -244,6 +276,9 @@ class Projects:
             prior = project.get("repositories", [])
             check(data.get("previous") == [r["path"] for r in prior],
                   "仓库列表已变化，请刷新后重试")
+            if project["autonomy"].get("sources") and data["previous"] != [r["path"] for r in repos]:
+                project["autonomy"]["sources"] = False
+                allocation.history(project, "仓库范围已变化，已关闭自主检索，需重新授权", actor="human")
             project.update(repo_fields(repos, data.get("allowCodeSearch")))
             save_json(self.root / pid / "project.json", project)
         return project

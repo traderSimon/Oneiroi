@@ -72,7 +72,14 @@ const defaultDraft = () => ({
   references: [],
   mode: db.modes.codex ? 'codex' : db.modes.claude ? 'claude' : 'manual',
   pmProfile: window.OneiroiChoices.fallback(true),
-  autonomy: { staffing: true, tuning: true, persistent: false },
+  autonomy: {
+    staffing: true,
+    tuning: true,
+    persistent: false,
+    autopilot: true,
+    talk: true,
+    sources: false
+  },
   auto: true
 })
 const basename = (p) =>
@@ -106,17 +113,22 @@ function renderSidebar() {
       k,
       k
     )
+  const duplicate = db.projects.filter((p) => p.title === db.project.title).length > 1
+  const projectName = (p) =>
+    esc(p.title) +
+    (db.projects.filter((x) => x.title === p.title).length > 1 ? ` · ${esc(p.id.slice(-5))}` : '')
+  const pendingReplies = db.mail.items.filter((m) => m.state === 'waiting').length
   $('#sidebar').innerHTML =
     `<div class="brand"><img src="/mark.svg" alt="">Oneiroi${btn('staff-pane', '<span class="sr">收起侧栏</span>', 'pane-button', '', 'pane')}</div>
   ${btn('createProject', '新建团队', `nav new-team ${view === 'staff' && !intake ? 'active' : ''}`, '', 'pen')}
   ${jobs.length ? `<div class="sidehead">组队对话</div><div class="draft-list">${jobs.map((j) => btn('staff-resume', `<span>${esc(j.title)}</span><small class="job-${j.state}">${jobLabels[j.state]}</small>`, `nav recent ${intake?.id === j.id && view === 'staff' ? 'active' : ''}`, j.id, 'pm')).join('')}</div>` : ''}
   <div class="sidehead">项目空间</div>
-  <div class="project-switch">${icon('folder')}<span>${esc(db.project.title)}</span>${db.project.sample ? '<small>示例</small>' : ''}${icon('down')}
-  <select id="pick" aria-label="切换项目"><option disabled value="" selected>切换项目</option>${db.projects.map((p) => `<option value="${esc(p.id)}">${esc(p.title)}${p.sample ? ' · 示例' : ''}${p.id === projectId ? ' ✓' : ''}</option>`).join('')}</select></div>
-  <nav>${nav('org', '团队总览')}${nav('team', '成员与身份', db.project.members.length)}${nav('pm', 'PM 跟进')}${nav('tasks', '任务看板', countTasks() || '')}${nav('book', '知识库')}</nav>
-  <div class="sidehead spread">会议室${btn('new', '<span class="sr">新建议题</span>', '', '', 'plus')}</div>
-  <div class="topic-links">${db.topics.map((t) => btn('topic', `<span class="dot ${t.status}"></span><span>${esc(t.title)}</span>`, `nav recent ${view === 'room' && t.id === active ? 'active' : ''}`, t.id)).join('') || btn('new', '新建议题', 'nav', '', 'plus')}</div>
-  <div class="bottom">${btn('mcp', '连接 MCP', 'nav', '', 'plug')}${nav('guide', '协作指南')}<div class="version row"><i class="dot online"></i>本机服务 <span>v0.3.0</span></div></div>`
+  <div class="project-switch">${icon('folder')}<span>${duplicate ? projectName(db.project) : esc(db.project.title)}</span>${db.project.sample ? '<small>示例</small>' : ''}${icon('down')}
+  <select id="pick" aria-label="切换项目"><option disabled value="" selected>切换项目</option>${db.projects.map((p) => `<option value="${esc(p.id)}">${projectName(p)}${p.sample ? ' · 示例' : ''}${p.id === projectId ? ' ✓' : ''}</option>`).join('')}</select></div>
+  <nav>${nav('org', '团队总览')}${nav('team', '成员与身份', db.project.members.length)}${nav('inbox', '团队消息', pendingReplies || '')}${nav('pm', 'PM 跟进', db.topics.filter((t) => t.progress?.question && t.status !== 'paused').length || '')}${nav('tasks', '任务看板', countTasks() || '')}${nav('book', '知识库')}</nav>
+  <div class="sidehead spread">议题与会议${btn('new', window.OneiroiDrive.auto() ? '<span class="sr">提个想法</span>' : '<span class="sr">新建议题</span>', '', '', 'plus')}</div>
+  <div class="topic-links">${db.topics.map((t) => btn('topic', `<span class="dot ${t.status}"></span><span>${esc(t.title)}</span>`, `nav recent ${view === 'room' && t.id === active ? 'active' : ''}`, t.id)).join('') || btn('new', window.OneiroiDrive.auto() ? '提个想法' : '新建议题', 'nav', '', 'plus')}</div>
+  <div class="bottom">${btn('mcp', '连接 MCP', 'nav', '', 'plug')}${nav('guide', '协作指南')}<div class="version row"><i class="dot online"></i>本机服务 <span>v0.4.0</span></div></div>`
   $('#sidebar').scrollTop = folded
 }
 function resetIntake() {
@@ -226,7 +238,7 @@ function composeProject() {
     </div></div>
     ${d.mode === 'codex' ? window.OneiroiChoices.controls('pm', d.pmProfile, 'draft') : ''}
   </form>
-  <div class="preferences">${model ? `<label class="toggle"><input id="direct" type="checkbox" ${d.auto ? 'checked' : ''}><i></i>自动建队</label><span id="directHelp">${d.auto ? 'PM 有疑问时会先问你' : '先看分工，确认后再建队'}</span>` : '<span>手动设置岗位和交付内容，不调用模型。</span>'}
+  <div class="preferences">${model ? `<label class="toggle"><input id="direct" type="checkbox" ${d.auto ? 'checked' : ''}><i></i>自动建队</label>${d.mode === 'codex' ? window.OneiroiDrive.toggle('automatic', 'PM 自主推进', d.autonomy.autopilot) : ''}<span id="directHelp">${d.auto ? (d.autonomy.autopilot && d.mode === 'codex' ? '建队后自动协作 · 最多 24 次调用' : 'PM 有疑问时会先问你') : '先看分工，确认后再建队'}</span>` : '<span>手动设置岗位和交付内容，不调用模型。</span>'}
   <span class="keyhint">⌘ ↵ 发送</span></div>
   ${d.repo ? `<div class="privacy">${icon('info')}<span>${model ? 'PM 将收到项目说明、仓库名和目录概览。' : '手动组队。'}${d.references.length ? '已选摘录会供 PM 和后续会议使用。' : ''}${d.allowCodeSearch ? '已允许 MCP 成员检索代码。' : '成员的 MCP 代码检索已关闭。'}</span></div>` : ''}
   <div class="ideas">${examples.map(([ico, name], n) => btn('staff-example', name, 'idea', n, ico)).join('')}</div>
@@ -437,7 +449,11 @@ async function updateIntake(params, quiet = false) {
     }
     if (next.state === 'created') {
       await switchProject(next.projectId)
-      toast('团队已建立，PM 已创建启动议题')
+      toast(
+        next.autonomy?.autopilot
+          ? '团队已建立，可在总览查看推进状态'
+          : '团队已建立，PM 已创建启动议题'
+      )
       return
     }
     renderSidebar()
@@ -697,9 +713,20 @@ document.addEventListener('change', (e) => {
     draft.mode = e.target.value
     renderIntake()
   }
-  if (e.target.id === 'direct') {
-    draft.auto = e.target.checked
-    $('#directHelp').textContent = draft.auto ? 'PM 有疑问时会先问你' : '先看分工，确认后再建队'
+  if (e.target.id === 'direct' || e.target.id === 'automatic') {
+    if (e.target.id === 'direct') {
+      draft.auto = e.target.checked
+    } else {
+      draft.autonomy.autopilot = e.target.checked
+      if (!e.target.checked) {
+        draft.autonomy.sources = false
+      }
+    }
+    $('#directHelp').textContent = draft.auto
+      ? draft.mode === 'codex' && draft.autonomy.autopilot
+        ? '建队后自动协作 · 最多 24 次调用'
+        : 'PM 有疑问时会先问你'
+      : '先看分工，确认后再建队'
   }
 })
 document.addEventListener('keydown', (e) => {

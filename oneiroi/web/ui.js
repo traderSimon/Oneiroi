@@ -42,7 +42,7 @@ paths.org = 'M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z'
 paths.guide = paths.paper
 const pages = {
   org: '团队总览',
-  room: '会议室',
+  room: '议题与会议',
   pm: 'PM 跟进',
   tasks: '任务看板',
   book: '知识库',
@@ -51,7 +51,7 @@ const pages = {
 }
 const labels = {
   allocation: 'PM 调配',
-  review: '评审中',
+  review: '待评审',
   decided: '已生效',
   paused: '待复核',
   agree: '同意',
@@ -70,7 +70,7 @@ const avatar = (r) =>
 const tag = (s, name) => `<span class="pill ${esc(s)}">${esc(name || labels[s])}</span>`
 const stamp = (m) => esc(m.at?.slice(11, 16))
 const itemTitle = (t) =>
-  `<span class="ref">${esc(t.id)} · v${t.version}</span> ${tag(t.status)} ${t.sample ? tag('sample', '演示') : ''}`
+  `<span class="ref">${esc(t.id)} · v${t.version}</span> ${window.OneiroiDrive.badge(t)} ${t.sample ? tag('sample', '演示') : ''}`
 const reviewers = (t) => Object.values(t.reviews)
 let firstVisit = true
 async function api(payload, signal) {
@@ -117,6 +117,7 @@ async function refresh(force = false) {
       target = $('#target')?.value,
       focus = document.activeElement?.id
     const memberFilter = $('#memberSearch')?.value
+    const mailFilter = $('#mailFilter')?.value
     const query = $('#query')?.value
     const updated = next.intakes.find(
       (j) =>
@@ -156,6 +157,10 @@ async function refresh(force = false) {
         $('#body').focus({ preventScroll: true })
       }
     }
+    if (mailFilter && $('#mailFilter')) {
+      $('#mailFilter').value = mailFilter
+      window.OneiroiDrive.filterMail()
+    }
     if (memberFilter && $('#memberSearch')) {
       $('#memberSearch').value = memberFilter
       $('#memberSearch').dispatchEvent(new Event('input', { bubbles: true }))
@@ -187,15 +192,22 @@ function render() {
   }
   const actions =
     view === 'org'
-      ? btn('new', '新建议题', 'primary', '', 'plus')
+      ? window.OneiroiDrive.topAction()
       : room
         ? t.status === 'review'
           ? btn('revise', '修订提案', 'outline', '', 'edit', !!t.job) +
             (t.canPublish
               ? btn('publish', '发布决策', 'primary', '', 'done')
-              : btn('meeting', t.job ? '会议进行中' : '召开会议', 'primary', '', 'play', !!t.job))
-          : btn('revise', '发起复核', 'primary', '', 'edit')
-        : btn('new', '新建议题', 'primary', '', 'plus')
+              : btn(
+                  'meeting',
+                  t.job ? '进行中' : '单次会议',
+                  'outline',
+                  '',
+                  'play',
+                  !!t.job || !!t.progress?.question
+                ))
+          : btn('revise', '发起复核', 'outline', '', 'edit', !!t.job)
+        : window.OneiroiDrive.topAction()
   $('#bar').innerHTML =
     `<div class="row">${btn('menu', '<span aria-label="菜单"></span>', 'mobile', '', 'menu')}${btn('staff-pane', '<span class="sr">展开侧栏</span>', 'unfold', '', 'pane')}<span class="muted desktop">${esc(db.project.title.slice(0, 24))} <span class="slash">/</span></span><strong>${pages[view]}</strong></div><div class="row">${actions}</div>`
   $('#page').innerHTML = room ? meeting(t) : directory()
@@ -210,9 +222,8 @@ function meeting(t) {
   )
   return `<div class="meeting"><div class="main">
     <div class="tags eyebrow">${itemTitle(t)}</div>
-    <h1>${esc(t.title)}</h1><p class="intro">${esc(t.goal)}</p>
-    ${t.job ? `<div class="notice run-state"><div><b>${esc(t.job.stage)}</b><small>${t.job.pm ? `PM · ${esc(t.job.pm)}` : esc(t.job.mode)} · <time id="runElapsed" data-started="${esc(t.job.started)}"></time>切换页面后继续运行</small></div>${btn('meeting-stop', '停止', 'outline', t.job.key, 'stop')}</div>` : ''}
-    ${t.error ? `<div class="notice">${esc(t.error)} 已有记录已保存。</div>` : ''}
+    <h1>${esc(t.title)}</h1>${t.title === t.goal ? '' : window.OneiroiDrive.intro(t.goal)}
+    ${t.status === 'paused' ? '' : window.OneiroiDrive.briefing(t)}
     ${t.status === 'paused' ? `<div class="notice">已暂停执行 · ${esc(t.pauseReason)}</div>` : ''}
     <div class="tabs">${[
       ['chat', '讨论记录'],
@@ -224,9 +235,9 @@ function meeting(t) {
     ${
       tab === 'chat'
         ? `<div class="callout ${d ? 'green' : ''}"><h3>${icon(d ? 'done' : 'pm')}${d ? '当前决策' : 'PM 提案'}</h3><p>${esc(d?.conclusion || t.summary)}</p></div>
-    <div class="stream">${history.map(entry).join('') || '<p class="intro">暂无回复。可在右上角召开会议，或等待已接入的 Bot 提交评审。</p>'}</div>
+    <div class="stream">${history.map(entry).join('') || '<p class="intro">暂无回复。成员的评审、分歧和交付记录会出现在这里。</p>'}</div>
     <form class="composer" id="compose"><textarea id="body" maxlength="6000" required placeholder="补充背景、报告影响，或向成员提问…" aria-label="讨论内容"></textarea>
-    <div class="spread"><div class="row"><select id="target" aria-label="收件人"><option value="all">@ 全体成员</option>${roleOptions('')}</select><small>团队内公开，留言不会自动调用模型</small></div><button class="primary">${icon('send')}发送</button></div></form>`
+    <div class="spread"><div class="row"><select id="target" aria-label="收件人"><option value="all">@ 全体成员</option>${roleOptions('')}</select><small>仅留言。需要答复请用「团队消息」</small></div><button class="primary">${icon('send')}发送</button></div></form>`
         : tab === 'tasks'
           ? taskCards(t)
           : versions(t)
@@ -252,9 +263,9 @@ function taskCards(t, global = false) {
   return t.tasks
     .map(
       (x) => `<div class="card">
-    <div class="spread"><div class="row">${avatar(x.owner)}<b>${role(x.owner)}</b>${tag(t.status === 'decided' && x.done ? 'agree' : '', t.status === 'paused' ? '已冻结' : x.done ? '已交付' : t.status === 'decided' ? '待交付' : '待决策')}</div>
-    ${!x.done && t.status === 'decided' ? btn('complete', '登记交付', 'outline', `${t.id}/${x.id}`) : ''}</div>
-    <p>${esc(x.title)}</p>${x.evidence ? `<small>交付证据 · ${esc(x.evidence)}</small>` : ''}
+    <div class="spread"><div class="row">${avatar(x.owner)}<b>${role(x.owner)}</b>${tag(t.status === 'decided' && x.done ? 'agree' : '', window.OneiroiDrive.taskState(t, x))}</div>
+    ${!t.job && !x.done && t.status === 'decided' ? btn('complete', '登记交付', 'outline', `${t.id}/${x.id}`) : ''}</div>
+    <p>${esc(x.title)}</p>${window.OneiroiDrive.results(t, x)}${x.evidence ? `<small>交付证据 · ${esc(x.evidence)}</small>` : ''}
     ${global ? btn('topic', `${esc(t.title)} ↗`, 'text', t.id) : ''}</div>`
     )
     .join('')
@@ -285,57 +296,64 @@ function versions(t) {
       .filter((m) => m.version === a.version)
       .map(entry)
       .join('')}
-    ${a.tasks.map((x) => `<p>${role(x.owner)} · ${esc(x.title)}<small>${esc(x.evidence)}</small></p>`).join('')}</details>`
+    ${a.tasks.map((x) => `<p>${role(x.owner)} · ${esc(x.title)}<small>${esc(x.evidence)}</small></p>${window.OneiroiDrive.results(t, x)}`).join('')}</details>`
       )
       .join('')}`
 }
 function followup() {
-  /** @type {[string, string[]][]} */
-  const groups = [
-    ['暂停与异常', []],
-    ['尚有分歧', []],
-    ['等待评审', []],
-    ['可以发布', []],
-    ['跟进交付', []]
-  ]
+  /** @type {Record<string, string[]>} */
+  const groups = {
+    需要你判断: [],
+    暂停与异常: [],
+    正在进行: [],
+    尚有分歧: [],
+    等待评审: [],
+    可以发布: [],
+    跟进交付: []
+  }
   for (const t of db.topics) {
     const missing = t.reviewers.filter((k) => !t.reviews[k])
     const objections = t.reviewers.filter((k) => t.reviews[k]?.verdict === 'change')
     const pending = t.tasks.filter((task) => !task.done)
-    let i = 0,
+    let group = '暂停与异常',
       reason = ''
     if (t.status === 'paused') {
-      reason = t.pauseReason
+      reason = esc(t.pauseReason)
     } else if (t.job) {
-      i = 2
+      group = '正在进行'
       reason = esc(t.job.stage)
+    } else if (t.progress?.question) {
+      group = '需要你判断'
+      reason = esc(t.progress.question)
     } else if (t.error) {
-      reason = t.error
+      reason = esc(t.error)
     } else if (t.status === 'decided') {
       if (!pending.length) {
         continue
       }
-      i = 4
-      reason = pending.map((x) => `${role(x.owner)} · ${esc(x.title)}`).join('\n')
+      group = '跟进交付'
+      reason = pending
+        .map((x) => `${role(x.owner)} · ${window.OneiroiDrive.taskState(t, x)} · ${esc(x.title)}`)
+        .join('\n')
     } else if (objections.length) {
-      i = 1
+      group = '尚有分歧'
       reason = objections.map((k) => `${role(k)} · ${esc(t.reviews[k].reason)}`).join('\n')
     } else if (missing.length) {
-      i = 2
+      group = '等待评审'
       reason = `${missing.map(role).join('、')} 尚未回应`
     } else if (t.canPublish) {
-      i = 3
+      group = '可以发布'
       reason = esc(t.minutes?.conclusion || t.summary)
     } else {
-      i = 1
+      group = '尚有分歧'
       reason = '所有评审均认为不涉及本领域。请重新确认评审人。'
     }
-    groups[i][1].push(
-      `<button class="card" data-a="topic" data-id="${t.id}"><div class="tags">${itemTitle(t)}</div><h3>${esc(t.title)}</h3><p>${!i ? esc(reason) : reason}</p></button>`
+    groups[group].push(
+      `<button class="card" data-a="topic" data-id="${t.id}"><div class="tags">${itemTitle(t)}</div><h3>${esc(t.title)}</h3><p>${reason}</p></button>`
     )
   }
   return (
-    groups
+    Object.entries(groups)
       .filter(([, items]) => items.length)
       .map(
         ([title, items]) => `<h2 class="sidehead">${title} · ${items.length}</h2>${items.join('')}`
@@ -344,6 +362,9 @@ function followup() {
   )
 }
 function directory() {
+  if (view === 'inbox') {
+    return window.OneiroiDrive.messages()
+  }
   if (view === 'guide') {
     return '<iframe title="组织协作图解" class="guide" src="/guide"></iframe>'
   }
@@ -367,7 +388,7 @@ function directory() {
       <h2 class="sidehead">知识草稿 · 仅供参考</h2>${db.topics.flatMap((t) => t.drafts.map((d) => `<button class="card" data-a="topic" data-id="${t.id}"><small>${esc(t.title)} · v${d.version} · ${role(d.author)} · ${esc(d.source)}</small><p>${esc(d.body)}</p></button>`)).join('') || '<small>暂无草稿</small>'}`
   }
   const intro = {
-    pm: '按状态汇总需要处理的事项。查看原文和证据后，再决定是否召集会议。此页不会调用模型。',
+    pm: '优先查看需要你判断的事项。PM 的问题、运行进度和待验证的交付都会出现在这里。',
     tasks: '决策生效后可登记交付证据。暂停时，相关任务会同步冻结。',
     book: '只有生效决策可以作为当前依据。历史版本和讨论保存在原议题。',
     room: '从目标开始，把相关成员拉到同一个讨论里。'
@@ -509,6 +530,9 @@ async function handle(a, id, el) {
   ) {
     return projectAction(a, id, el)
   }
+  if (a.startsWith('drive-')) {
+    return window.OneiroiDrive.handle(a, id)
+  }
   if (a.startsWith('choices-')) {
     return window.OneiroiChoices.handle(a, el)
   }
@@ -576,18 +600,22 @@ async function handle(a, id, el) {
       <select id="connectClient" aria-label="客户端"><option value="codex">Codex · 仅 MCP</option><option value="standalone">Codex · 模型与 MCP</option><option value="json">Claude Code · JSON</option></select></div>
       <p id="connectScope"></p><small id="profileInfo"></small><pre id="config"></pre>
       ${btn('copy', '复制 MCP 配置', 'outline', '', 'paper')}
-      <p>用 my_tasks 确认团队和身份。${db.project.allowCodeSearch ? '已启用 code_search，可跨仓检索或指定单个仓库。' : '在「管理仓库」开启授权后，成员就能用 code_search 跨仓查找代码。'}本地同一系统账号下请只接入可信的 Agent。</p>`
+      <p>用 my_tasks 确认团队和身份。通过 artifact_read 阅读任务文件，task_claim 确认接手，完成后用 task_complete 和接手时返回的执行编号回填证据。用 inbox_read 收信，inbox_send 直接联系同事。</p><p>${db.project.allowCodeSearch ? '已启用 code_search，可跨仓检索或指定单个仓库。' : '在「管理仓库」开启授权后，成员就能用 code_search 跨仓查找代码。'}本地同一系统账号下请只接入可信的 Agent。</p>`
     )
     const update = () => mcpConfig($('#connectRole').value)
     $('#connectRole').onchange = $('#connectClient').onchange = update
     update()
     return
   }
-  if (a === 'new') {
+  if (a === 'new' && window.OneiroiDrive.auto()) {
+    return window.OneiroiDrive.handle('drive-idea')
+  }
+  if (a === 'new' || a === 'manual-topic') {
+    const existingGoal = a === 'manual-topic' ? $('#f-goal').value : ''
     const deps = db.topics.filter((x) => x.status === 'decided')
     modal(
       '新建议题',
-      `${field('title', '议题名称', '', 0, '例如，搜索服务是否应该拆分')}${field('goal', '目标、约束和已有证据', '', 3, '说明要解决的问题，以及哪些结果可以验收。')}
+      `${field('title', '议题名称', '', 0, '例如，搜索服务是否应该拆分')}${field('goal', '目标、约束和已有证据', existingGoal, 3, '说明要解决的问题，以及哪些结果可以验收。')}
       <label for="engine">组织方式</label><select name="mode" id="engine">${modes()}</select>${window.OneiroiChoices.meeting(true)}
       <fieldset id="manual">${proposalForm()}</fieldset>
       ${deps.length ? `<label>引用生效决策（可选）</label><small>上游暂停时，本议题和任务一起冻结。</small><div>${deps.map((d) => `<label class="option"><input type="checkbox" name="depends" value="${d.id}">${esc(d.title)}</label>`).join('')}</div>` : ''}${warning}`,
@@ -686,7 +714,12 @@ async function handle(a, id, el) {
       '登记交付',
       field('evidence', '结果与验证证据', '', 4, '提交编号、验证命令、测试结果或文档路径…'),
       '确认已交付',
-      (f) => act('complete', { task, ...f }, topic)
+      (f) =>
+        act(
+          'complete',
+          { task, attempt: topic.tasks.find((x) => x.id === task)?.attempts?.at(-1)?.id, ...f },
+          topic
+        )
     )
   }
   if (a === 'meeting') {
@@ -699,8 +732,8 @@ async function handle(a, id, el) {
     }
     const blank = !reviewers(t).length
     return modal(
-      '召开团队会议',
-      `<label>模型服务</label><select name="mode" id="meetingEngine">${opts.map(([m]) => `<option value="${m}">${m === 'codex' ? 'Codex' : 'Claude Code'}</option>`).join('')}</select>
+      '召开单次会议',
+      `<p>这次会议整理评审和纪要后会停止。需要 PM 自动修订、安排交付和核验，可在议题中选择「交给 PM 推进」。</p><label>模型服务</label><select name="mode" id="meetingEngine">${opts.map(([m]) => `<option value="${m}">${m === 'codex' ? 'Codex' : 'Claude Code'}</option>`).join('')}</select>
     ${window.OneiroiChoices.meeting(opts[0][0] !== 'codex')}
     <label>会议安排</label><select name="job">
     ${blank ? '<option value="plan">PM 重新拆解，邀请 1–3 位成员评审</option>' : ''}
@@ -797,24 +830,34 @@ function organization(overview) {
   const members = p.members
     .map((m) => {
       const { tasks, reviews, objections, oversight } = assigned(m.id)
-      const live = oversight.find((t) => t.job)
-      const status = live
-        ? tag('agree', '运行中')
-        : objections.length
-          ? tag('change', m.id === 'pm' ? '待协调' : '有异议')
-          : reviews.length
-            ? tag('sample', '待评审')
-            : tasks.length
-              ? tag('agree', '有任务')
-              : oversight.length
-                ? tag('sample', '跟进中')
-                : tag('', '暂无待办')
+      const activity = window.OneiroiDrive.activity(m.id)
+      const live = oversight.find((t) => t.job && t.job.kind !== 'drive')
+      const pendingWork = tasks.find((entry) => entry.attempts?.length)
+      const followUp =
+        oversight.find((x) => x.progress?.question && x.status !== 'paused') || oversight[0]
+      const status =
+        activity || live
+          ? tag('agree', '运行中')
+          : followUp && !followUp.job
+            ? window.OneiroiDrive.badge(followUp)
+            : pendingWork && !pendingWork.topic.job
+              ? tag('sample', window.OneiroiDrive.taskState(pendingWork.topic, pendingWork))
+              : objections.length
+                ? tag('change', m.id === 'pm' ? '待协调' : '有异议')
+                : reviews.length
+                  ? tag('sample', '待评审')
+                  : tasks.length
+                    ? tag('agree', '有任务')
+                    : followUp
+                      ? tag('sample', '团队协作中')
+                      : tag('', '暂无待办')
       const headline =
+        activity ||
         live?.job.stage ||
+        followUp?.title ||
         objections[0]?.title ||
         reviews[0]?.title ||
         tasks[0]?.title ||
-        oversight[0]?.title ||
         '暂无当前事项'
       return `<button class="employee" data-a="person" data-id="${esc(m.id)}"><div class="spread"><div class="row">${avatar(m.id)}<div><b>${esc(m.id)}</b><small>${esc(m.role)}</small></div></div>${status}</div><div class="member-explain"><p>${esc(m.scope)}</p>${db.modes.codex ? `<small class="model-tag">${window.OneiroiChoices.label(p.profiles[m.id])}${m.id !== 'pm' && !p.profiles[m.id].managed ? icon('pin') : ''}</small>` : ''}</div>
        <div class="now">${icon(objections.length ? 'room' : 'todo')}<span>${esc(headline)}</span></div></button>`
@@ -823,14 +866,15 @@ function organization(overview) {
   return `<div class="overview">
     <div class="tags">${p.sample ? tag('sample', '演示项目') : ''}<span class="ref">${esc(p.id)}</span></div>
     <h1>${overview ? esc(p.title) : '团队成员'}</h1>
-    ${p.title === p.brief ? '' : `<p class="intro">${esc(p.brief)}</p>`}
+    ${p.title === p.brief ? '' : window.OneiroiDrive.intro(p.brief)}
     ${window.OneiroiRepos.displayRepos(p)}
+    ${overview ? window.OneiroiDrive.focusPanel() : ''}
     ${
       overview
         ? `<div class="metrics">
       ${[
         ['team', '团队成员', p.members.length, 'team'],
-        ['room', '评审中', waiting, 'room'],
+        ['room', '待决策', waiting, 'room'],
         ['tasks', '任务交付', `${complete} / ${jobs.length}`, 'tasks'],
         ['book', '生效决策', effective.length, 'book']
       ]
@@ -853,7 +897,7 @@ function organization(overview) {
         .filter((t) => t.status !== 'decided' || t.tasks.some((x) => !x.done))
         .map(
           (t) =>
-            `<button class="org-row" data-a="topic" data-id="${t.id}">${tag(t.status)}<span>${esc(t.title)}</span><small>${t.tasks.filter((x) => x.done).length}/${t.tasks.length} 项交付</small></button>`
+            `<button class="org-row" data-a="topic" data-id="${t.id}">${window.OneiroiDrive.badge(t)}<span>${esc(t.title)}</span><small>${t.tasks.filter((x) => x.done).length}/${t.tasks.length} 项交付</small></button>`
         )
         .join('') || '<p class="intro">暂无待办，点击左上角新建议题。</p>'
     }</div>
@@ -951,7 +995,8 @@ function projectAction(action, id, el) {
       }
       <label>当前事项</label>
       ${[...new Set([...jobs.reviews, ...jobs.objections, ...jobs.oversight, ...jobs.tasks.map((x) => x.topic)])].map((t) => btn('topic', `${esc(t.title)} ↗`, 'text', t.id)).join('') || '<p>暂无待办。</p>'}
-      <label>发给我的消息</label>${mail.map((x) => entry(x)).join('') || '<p>暂无定向消息。</p>'}
+      ${btn('drive-write', '发团队消息', 'outline', id, 'inbox')}
+      <label>议题里发给我的消息</label>${mail.map((x) => entry(x)).join('') || '<p>暂无定向消息。</p>'}
       <label>身份与交付目录</label><pre>${esc(db.directory)}/people/${esc(m.id)}/
 identity.json · context.md · workspace/</pre>
       ${btn('mcp', '连接此身份的 MCP', 'outline', id, 'plug')}`,

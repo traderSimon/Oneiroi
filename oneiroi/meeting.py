@@ -10,6 +10,7 @@ import allocation
 import profiles
 from board import apply, check, current, find, message, now, required
 from roster import ACTIVE
+from inbox import Inbox
 
 
 class Stopped(Exception):
@@ -20,10 +21,13 @@ def context(topics, t, peers=False):
     decisions = [{"id": key, "decision": current(find(topics, key))} for key in t["depends"]]
     messages = [{k: m[k] for k in ("author", "to", "body")}
                 for m in t["messages"] if m["kind"] == "message" and m["version"] == t["version"]]
-    info = {"提议": t["summary"], "任务": t["tasks"], "讨论": messages[-10:], "依赖决策": decisions}
+    tasks = [{k: v for k, v in item.items() if k != "attempts"} for item in t["tasks"]]
+    info = {"提议": t["summary"], "任务": tasks, "讨论": messages[-10:], "依赖决策": decisions}
     project = ACTIVE.get()
     if project:
         info.update(项目=project["title"], 背景=project["brief"], 职责=project["members"])
+        if project.get("intakeAnswers"):
+            info["组队确认（数字对应选项编号）"] = project["intakeAnswers"]
         if project.get("repositories"):
             from projects import share_overview
             info["项目仓库"] = share_overview(project["repositories"])
@@ -38,15 +42,21 @@ class Meetings:
     def __init__(self, board, registry=None):
         self.board = board
         self.registry = registry
+        self.inbox = Inbox(board, registry) if registry else None
         self.capacity = BoundedSemaphore(2)
         self.jobs = {}
+        self.autonomous = set()
         self.lock = RLock()
 
-    def start(self, data):
+    def start(self, data, *, delegated=False):
         mode = data.get("mode")
         check(mode in agents.MODES and agents.available()[mode], "本机没有对应 CLI")
-        check(data.get("actor") == "human", "请在工作台手动启动模型")
-        check(data.get("job") in ("team", "plan", "review", "minutes"), "无效的会议方式")
+        if delegated:
+            check(self.registry and data.get("job") == "drive" and mode == "codex" and
+                  ACTIVE.get()["autonomy"].get("autopilot"), "未授权 PM 自主推进")
+        else:
+            check(data.get("actor") == "human", "请在工作台手动启动模型")
+            check(data.get("job") in ("team", "plan", "review", "minutes"), "无效的会议方式")
         data = dict(data)
         project = ACTIVE.get() if self.registry else None
         if data.get("job") == "team":
@@ -67,12 +77,15 @@ class Meetings:
             worker = Thread(target=copy_context().run, args=(self.run, data, key, cancel), daemon=True)
             with self.lock:
                 self.jobs[key] = (cancel, worker)
+                if delegated:
+                    self.autonomous.add(key)
                 worker.start()
         except Exception:
             self.capacity.release()
             if key:
                 with self.lock:
                     self.jobs.pop(key, None)
+                    self.autonomous.discard(key)
                 with self.active(data, key) as (_, t):
                     t.update(job=None, error="无法启动工作线程")
             raise
@@ -96,7 +109,16 @@ class Meetings:
                 if item:
                     item[0].set()
             topic.update(job=None, error="本次运行已停止，已完成的记录予以保留。")
+            if topic.get("progress"):
+                topic["progress"]["phase"] = "stopped"
             return topic["id"]
+
+    def settings_changed(self, p):
+        self.inbox.prune(p)
+        if not p["autonomy"].get("autopilot"):
+            with self.lock:
+                for key in self.autonomous:
+                    self.jobs[key][0].set()
 
     def prune(self):
         active = {t["job"]["key"] for t in self.board.read() if t["job"]}
@@ -106,12 +128,19 @@ class Meetings:
                     cancel.set()
 
     def close(self):
+        if self.inbox:
+            self.inbox.close()
         with self.lock:
             workers = list(self.jobs.values())
         for cancel, _ in workers:
             cancel.set()
         for _, worker in workers:
             worker.join(timeout=2)
+
+    def with_mail(self, mode, role, ctx):
+        if not self.inbox or mode != "codex":
+            return ctx
+        return json.dumps(dict(json.loads(ctx), 本人近期消息=self.inbox.recent(role)), ensure_ascii=False)
 
     def lead(self, data, key):
         mode = data["mode"]
@@ -124,6 +153,7 @@ class Meetings:
             info = None
             if project and mode == "codex" and any(project["autonomy"].get(k) for k in ("staffing", "tuning")):
                 info = allocation.overview(project, topics, self.registry.retired(project))
+        ctx = self.with_mail(mode, "pm", ctx)
         if only_team:
             directive = "本轮人员调配目标：" + data["request"] + "\n议题背景：" + t["goal"]
             changes = agents.rebalance(mode, directive, ctx, info)
@@ -165,6 +195,10 @@ class Meetings:
         mode, job = data["mode"], data["job"]
         reset = agents.CANCEL.set(cancel)
         try:
+            if job == "drive":
+                from coordination import Coordination
+                Coordination(self, data, key, cancel).run()
+                return
             if job in ("plan", "team"):
                 self.lead(data, key)
                 if job == "team":
@@ -186,7 +220,7 @@ class Meetings:
                         def vote(person):
                             with self.active(data, key):
                                 pass
-                            return agents.review(mode, person, t["goal"], ctx)
+                            return agents.review(mode, person, t["goal"], self.with_mail(mode, person, ctx))
                         pending = {pool.submit(copy_context().run, vote, r):r for r in reviewers}
                         failures = []
                         for future in as_completed(pending):
@@ -211,7 +245,7 @@ class Meetings:
                 check(t["reviews"], "请先收集至少一条评审意见")
                 t["job"]["stage"] = "PM 正在整理纪要"
                 ctx = context(topics, t, peers=True)
-            minutes = agents.summarize(mode, t["goal"], ctx)
+            minutes = agents.summarize(mode, t["goal"], self.with_mail(mode, "pm", ctx))
             with self.active(data, key) as (topics, t):
                 for field in ("impact", "revisit", "conclusion"):
                     required(minutes, field)
@@ -228,10 +262,13 @@ class Meetings:
                 with self.active(data, key) as (_, t):
                     error = str(exc) if isinstance(exc, (agents.AgentError, ValueError)) else "会议中断，请检查本机 CLI。"
                     t.update(job=None, error=error)
+                    if job == "drive" and t.get("progress"):
+                        t["progress"]["phase"] = "stopped"
             except Stopped:
                 pass
         finally:
             agents.CANCEL.reset(reset)
             with self.lock:
                 self.jobs.pop(key, None)
+                self.autonomous.discard(key)
             self.capacity.release()

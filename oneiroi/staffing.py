@@ -13,7 +13,7 @@ import agents
 import pm_cli
 import profiles
 from board import check, required
-from projects import inspect_repositories, paths_for, save_json, share_overview, validate
+from projects import clarifications, inspect_repositories, paths_for, save_json, share_overview, validate
 
 
 def timestamp():
@@ -77,6 +77,8 @@ class Staffing:
                     else:
                         job["error"] = "上次组队被中断，需求和已收到的回答已保存。"
                         self.store(job, "interrupted", job["error"], "failed")
+                if job["state"] == "created" and job.get("replies"):
+                    projects.answers[job["projectId"]] = clarifications(job["replies"])
                 self.jobs[job["id"]] = job
             except (KeyError, TypeError, ValueError):
                 continue
@@ -250,11 +252,14 @@ class Staffing:
             )
             with self.lock:
                 self.store(job, "created", "团队已建立，启动议题已就绪", "created")
+            if request.get("autonomy", {}).get("autopilot") and not cancel.is_set():
+                self.projects.begin(request["projectId"], "T-001", 1, "pm", "根据启动目标安排首轮工作", kickoff=True)
         except pm_cli.Cancelled:
             pass
         except Exception as exc:
             with self.lock:
-                if not cancel.is_set() and self.workers.get(key, (None,))[0] is cancel:
+                if (not cancel.is_set() and self.workers.get(key, (None,))[0] is cancel
+                        and job.get("state") != "created"):
                     expected = isinstance(exc, (agents.AgentError, ValueError))
                     job["error"] = (
                         str(exc)[:350] if expected else "本地组队服务出错。请检查存储空间和目录权限。"
