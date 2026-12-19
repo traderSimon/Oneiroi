@@ -1,0 +1,155 @@
+<!doctype html>
+<!-- Adapted from stablyai/orca, examples/plugins/hello-orca. MIT, see LICENSE. -->
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>Oneiroi</title>
+    <style>
+      :root { color-scheme: light dark }
+      body {
+        margin: 0;
+        padding: 12px;
+        font-family: system-ui, sans-serif;
+        font-size: 13px;
+        color: var(--orca-foreground, CanvasText);
+        background: var(--orca-background, Canvas);
+        overflow-wrap: anywhere;
+        line-height: 1.5;
+      }
+      header, .line { display: flex; align-items: center; gap: 8px; justify-content: space-between }
+      h1 { font-size: 14px; margin: 0; font-weight: 650 }
+      button {
+        padding: 6px 10px;
+        border: 1px solid var(--orca-border, GrayText);
+        border-radius: 6px;
+        background: var(--orca-secondary, ButtonFace);
+        color: var(--orca-foreground, ButtonText);
+        cursor: pointer;
+        font: inherit;
+      }
+      button:hover { border-color: currentColor }
+      #refresh { font-size: 12px; padding: 2px 8px }
+      #open { width: 100%; font-weight: 600; margin-top: 10px }
+      p { margin: 5px 0 }
+      .small { color: var(--orca-muted-foreground, GrayText); font-size: 12px }
+      #url { user-select: text; text-align: center }
+      .filter { display: flex; gap: 5px; align-items: center; margin: 12px 0 4px }
+      input { margin: 0 }
+      ul { list-style: none; margin: 0; padding: 0 }
+      li { padding: 9px 0; border-bottom: 1px solid var(--orca-border, GrayText) }
+      .state { font-size: 12px; flex-shrink: 0 }
+      .state::before { content: "●"; margin-right: 4px; color: var(--dot, GrayText) }
+      .working { --dot: #339d89 }
+      .waiting, .blocked { --dot: #de8a18; font-weight: 650 }
+      .task { margin-top: 2px; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden }
+    </style>
+  </head>
+  <body>
+    <header><h1>工作区 Agent</h1><button id="refresh">刷新</button></header>
+    <p class="small" id="workspace"></p>
+    <button id="open">打开团队工作台 ↗</button>
+    <p class="small" id="url"></p>
+    <p id="notice" role="status"></p>
+    <label class="filter"><input id="filter" type="checkbox" />只看待处理</label>
+    <p class="small" id="summary" aria-live="polite"></p>
+    <ul id="list"></ul>
+    <script>
+      'use strict'
+      const byId = id => document.getElementById(id)
+      const orca = window.orca
+      const labels = { blocked: '受阻', waiting: '待回应', working: '进行中', done: '已结束' }
+      const pending = row => row.state === 'blocked' || row.state === 'waiting'
+      let rows = []
+      let revision = 0
+      let timer
+      let url = 'http://127.0.0.1:19827'
+      byId('url').textContent = url
+
+      function append(parent, tag, text, style = '') {
+        const child = document.createElement(tag)
+        child.className = style
+        child.textContent = text
+        parent.appendChild(child)
+        return child
+      }
+
+      function render() {
+        const waiting = rows.filter(pending)
+        const list = byId('list')
+        list.replaceChildren()
+        byId('summary').textContent = rows.length
+          ? rows.length + ' 个 Agent · ' + waiting.length + ' 个待处理'
+          : '此工作区暂无 Agent'
+        const display = byId('filter').checked ? waiting : waiting.concat(rows.filter(row => !pending(row)))
+        for (const row of display) {
+          const li = append(list, 'li', '')
+          const line = append(li, 'div', '', 'line')
+          append(line, 'strong', row.title || row.agent || '未命名 Agent')
+          append(line, 'span', labels[row.state] || row.state, 'state ' + row.state)
+          if (row.task?.title) append(li, 'div', row.task.title, 'small task').title = row.task.title
+        }
+      }
+
+      async function refresh() {
+        const request = ++revision
+        try {
+          const [context, snapshot] = await Promise.all([
+            orca.host.call('workspace.readContext'), orca.host.call('agents.list')
+          ])
+          if (request !== revision) return
+          byId('workspace').textContent = context
+            ? [context.displayName, context.branch].filter(Boolean).join(' · ') : '未选择工作区'
+          rows = context ? snapshot.agents : []
+          render()
+        } catch {
+          if (request !== revision) return
+          rows = []
+          render()
+          byId('workspace').textContent = '无法读取工作区，请检查插件读取权限并刷新。'
+        }
+      }
+
+      async function readPort() {
+        if (!orca?.host?.has('settings.get')) return
+        try {
+          const { settings } = await orca.host.call('settings.get')
+          if (Number.isInteger(settings.port) && settings.port >= 1 && settings.port <= 65535) {
+            url = 'http://127.0.0.1:' + settings.port
+            byId('url').textContent = url
+          }
+        } catch {
+          byId('notice').textContent = '未能读取端口设置，请核对下方地址。'
+        }
+      }
+
+      function scheduleRefresh() {
+        if (timer) return
+        timer = setTimeout(() => { timer = null; refresh() }, 220)
+      }
+      byId('filter').onchange = render
+      byId('refresh').onclick = () => { readPort(); refresh() }
+      byId('open').onclick = async () => {
+        byId('notice').textContent = ''
+        if (!orca?.shell?.openExternal) {
+          byId('notice').textContent = '请在工作台所在电脑的浏览器打开上方地址。'
+          return
+        }
+        try {
+          const { opened } = await orca.shell.openExternal(url)
+          if (!opened) byId('notice').textContent = '本次未打开工作台。'
+        } catch {
+          byId('notice').textContent = '请在本机浏览器打开上方地址。'
+        }
+      }
+      if (orca?.host?.has('agents.list')) {
+        readPort()
+        refresh()
+        orca.on('agent.status.changed', scheduleRefresh)
+        orca.on('workspace.changed', scheduleRefresh)
+      } else {
+        byId('workspace').textContent = '在 Orca 插件面板中可查看工作区状态。'
+      }
+    </script>
+  </body>
+</html>

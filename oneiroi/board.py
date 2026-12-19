@@ -1,0 +1,211 @@
+"""One atomic write per action. No database lock is held during a model call."""
+from __future__ import annotations
+
+import datetime
+import json
+from pathlib import Path
+import sqlite3
+import uuid
+from contextlib import closing, contextmanager
+
+from roster import ROLES
+
+
+def now():
+    return datetime.datetime.now().astimezone().isoformat(timespec="seconds")
+
+
+def required(obj, key, limit=6000):
+    value = obj.get(key)
+    if not isinstance(value, str) or not value.strip() or len(value) > limit:
+        raise ValueError(f"请填写 {key}，最多 {limit} 字")
+    return value.strip()
+
+
+def check(ok, message):
+    if not ok:
+        raise ValueError(message)
+
+
+def find(topics, key):
+    for topic in topics:
+        if topic["id"] == key:
+            return topic
+    raise ValueError("议题不存在")
+
+
+def role(name, extras=()):
+    check(isinstance(name, str) and (name in ROLES or name in extras), "未知成员")
+    return name
+
+
+def proposal(data, version):
+    reviewers = data.get("reviewers")
+    check(isinstance(reviewers, list) and reviewers, "至少邀请一名受影响的专业成员")
+    for member in reviewers:
+        check(role(member) != "pm", "PM 不参与自己提案的表决")
+    check(len(reviewers) == len(set(reviewers)), "评审成员重复")
+    tasks = data.get("tasks")
+    check(isinstance(tasks, list) and 1 <= len(tasks) <= 12, "请提供 1 至 12 项交付物")
+    items = []
+    for i, t in enumerate(tasks, 1):
+        check(isinstance(t, dict), "无效的任务")
+        items.append(dict(id=f"v{version}-{i}", title=required(t, "title", 256),
+                          owner=role(t.get("owner")), version=version, done=False, evidence=""))
+    return dict(reviewers=reviewers, tasks=items, version=version, reviews={}, status="review",
+                minutes=None, summary=required(data, "summary") if "summary" in data else data["goal"])
+
+
+def message(t, author, body, to="all", kind="message"):
+    t["updated"] = now()
+    t["messages"].append(dict(author=author, to=to, body=body, at=t["updated"],
+                              version=t["version"], kind=kind))
+
+
+def current(t):
+    if t["status"] == "decided":
+        return t["decisions"][-1]
+
+
+def can_publish(t):
+    verdicts = [t["reviews"].get(r, {}).get("verdict") for r in t["reviewers"]]
+    return (t["status"] == "review" and "agree" in verdicts and
+            all(v in ("agree", "unaffected") for v in verdicts))
+
+
+def pause(topics, first, author, reason):
+    """Only explicit decision dependencies propagate. Never infer code impact."""
+    queue = [(first, reason)]
+    while queue:
+        t, why = queue.pop(0)
+        if t["status"] == "paused":
+            continue
+        t["status"] = "paused"
+        t["job"] = None
+        t["error"] = ""
+        t["pauseReason"] = why
+        message(t, author, "暂停并复核 · " + why, kind="pause")
+        for dep in topics:
+            if t["id"] in dep["depends"]:
+                queue.append((dep, f"依赖的决策「{t['title']}」已暂停。{why}"[:6000]))
+
+
+def apply(topics, data):
+    check(isinstance(data, dict), "请求格式有误")
+    op = required(data, "action", 32)
+    actor = role(data.get("actor"), ("human",))
+    if op == "open":
+        check(actor in ("pm", "human"), "只有 PM 或用户能新建议题")
+        goal = required(data, "goal")
+        deps = data.get("depends", [])
+        check(isinstance(deps, list), "决策引用应为列表")
+        for key in deps:
+            check(current(find(topics, key)), "只能依赖生效的决策")
+        t = dict(id="T-" + str(len(topics) + 1).zfill(3), title=required(data, "title", 120),
+                 goal=goal, owner="pm", decisions=[], messages=[], drafts=[], archive=[],
+                 job=None, error="", depends=list(dict.fromkeys(deps)), pauseReason="",
+                 **proposal(data, 1))
+        topics.insert(0, t)
+        message(t, actor, "创建了议题，邀请 " + "、".join(ROLES[x] for x in t["reviewers"]) + " 参与评审", kind="event")
+        return t
+    t = find(topics, data.get("id"))
+    check(type(data.get("version")) is int and t["version"] == data["version"], "版本已更新，请重读方案后再操作")
+    v = t["version"]
+    if op == "walkthrough":
+        from demo import walkthrough
+        check(actor == "human", "仅供用户体验")
+        walkthrough(topics, t)
+    elif op == "message":
+        message(t, actor, required(data, "body"), role(data.get("to"), ("all", "human")))
+    elif op == "draft":
+        t["drafts"].append(dict(author=actor, body=required(data, "body"), at=now(),
+                                source=required(data, "source", 512), version=v))
+        message(t, actor, "提交了一份知识草稿", kind="event")
+    elif op == "pause":
+        check(t["status"] != "paused", "已暂停")
+        pause(topics, t, actor, required(data, "reason"))
+    elif op == "complete":
+        check(current(t), "仅生效决策的任务可交付")
+        task = next((a for a in t["tasks"] if a["id"] == data.get("task")), None)
+        check(task and actor in (task["owner"], "human"), "须由任务负责人或用户提交交付物")
+        check(not task["done"], "任务已完成")
+        task.update(done=True, evidence=required(data, "evidence"), at=now())
+        message(t, actor, f"已交付「{task['title']}」\n{task['evidence']}", kind="complete")
+        t["drafts"].append(dict(author=actor, body=task["evidence"], source=task["title"], version=v, at=now()))
+    elif op == "revise":
+        check(actor in ("human", "pm"), "由 PM 或用户发起新一轮评审")
+        check(not t["job"], "请等待当前会议结束或先暂停")
+        for key in t["depends"]:
+            check(current(find(topics, key)), "请先复核并发布上游决策 " + key)
+        new = proposal({**data, "summary": required(data, "summary")}, v + 1)
+        if current(t):
+            pause(topics, t, actor, "方案已修订")
+        t["archive"].append({k: t[k] for k in ("summary", "reviewers", "tasks", "version", "reviews", "minutes", "pauseReason")})
+        t.update(**new, error="", pauseReason="")
+        message(t, actor, f"已发起 v{v+1} 复核。旧版评审和任务证据保留在历史中。", kind="event")
+    elif op == "review":
+        check(t["status"] == "review" and actor in t["reviewers"], "仅受邀成员可评审当前提案")
+        vote = data.get("verdict")
+        check(vote in ("agree", "change", "unaffected"), "无效评审结论")
+        reason = required(data, "reason")
+        t["reviews"][actor] = dict(verdict=vote, reason=reason, at=now(), version=v)
+        t["minutes"] = None
+        message(t, actor, reason, kind=vote)
+    elif op == "publish":
+        check(actor in ("pm", "human"), "由 PM 或用户发布")
+        check(not t["job"], "本轮评审仍在进行")
+        check(can_publish(t), "须收齐评审、无修改请求且至少一人同意")
+        for key in t["depends"]:
+            check(current(find(topics, key)), "上游决策待复核")
+        d = {k: required(data, k) for k in ("conclusion", "impact", "revisit")}
+        t["decisions"].append(dict(**d, author=actor, version=v, at=now(),
+                                   sources={key:find(topics,key)["version"] for key in t["depends"]}))
+        t["status"] = "decided"
+        message(t, actor, "决策生效，已写入团队知识库。\n影响范围 · " + d["impact"], kind="publish")
+    else:
+        raise ValueError("不支持的操作")
+    return t
+
+
+class Board:
+    def __init__(self, path: Path, demo=False):
+        self.path = path
+        with self.transaction() as topics:
+            if demo and not topics:
+                from demo import seed
+                seed(topics)
+            for t in topics:
+                if t["job"]:
+                    t.update(job=None, error="上次会议被中断，可重新发起。")
+
+    @contextmanager
+    def transaction(self):
+        with closing(sqlite3.connect(self.path, timeout=10)) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            db.execute("CREATE TABLE IF NOT EXISTS board(k INTEGER PRIMARY KEY, content TEXT NOT NULL)")
+            row = db.execute("SELECT content FROM board WHERE k = 1").fetchone()
+            topics = json.loads(row[0]) if row else []
+            yield topics
+            db.execute("INSERT OR REPLACE INTO board VALUES (1, ?)", (json.dumps(topics, ensure_ascii=False),))
+
+    def read(self):
+        with closing(sqlite3.connect(self.path, timeout=10)) as db:
+            topics = json.loads(db.execute("SELECT content FROM board WHERE k=1").fetchone()[0])
+        for t in topics:
+            t["canPublish"] = can_publish(t) and not t["job"]
+        return topics
+
+    def act(self, data):
+        with self.transaction() as topics:
+            if isinstance(data, dict) and data.get("action") == "review":
+                check(not find(topics, data.get("id"))["job"], "正在自动评审，请等待本轮结束")
+            return apply(topics, data)["id"]
+
+    def start(self, data):
+        with self.transaction() as topics:
+            t = find(topics, data.get("id"))
+            check(type(data.get("version")) is int and data.get("version") == t["version"], "请刷新后重试")
+            check(t["status"] == "review" and not t["job"], "仅空闲的评审议题可开会")
+            key = uuid.uuid4().hex
+            t.update(job=dict(key=key, stage="正在准备会议", mode=data["mode"]), error="")
+            return key

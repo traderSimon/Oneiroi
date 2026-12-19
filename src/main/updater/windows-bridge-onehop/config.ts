@@ -18,7 +18,7 @@ import type {
 export const WINDOWS_SIGNING_BRIDGE_FLOOR = '1.4.307'
 
 /** Master switch for the one-hop pre-bridge → bridge → Azure finishing screen. */
-export const WINDOWS_BRIDGE_ONEHOP_ENABLED = true
+export const WINDOWS_BRIDGE_ONEHOP_ENABLED = false
 
 /** Runtime override: '0'/'false' disables, '1'/'true' enables (for dark testing or emergency kill-switch). */
 export const WINDOWS_BRIDGE_ONEHOP_ENV = 'ORCA_WINDOWS_BRIDGE_ONEHOP'

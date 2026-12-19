@@ -54,7 +54,7 @@ import { leaseAppImageGenerationForCurrentProcess } from './cli/appimage/appimag
 import { configureWslHostsGateForApp } from './wsl/host-lifecycle/wsl-host-gate-startup'
 import { configureRemoteRuntimeE2EEV2HostLatch } from '../shared/remote-runtime/e2ee/node/remote-runtime-e2ee-v2-host-latch'
 import { ignoreInheritedWslHostsGateState } from '../shared/remote-runtime/wsl-hosts/wsl-host-internal-gate'
-import { registerOrcaProtocolClient } from './startup/open-routing/orca-protocol-registration'
+import { startOneiroiService } from './startup/oneiroi-service'
 import { clearWindowsStdHandleInheritance } from './startup/windows-startup/windows-std-handle-inheritance'
 import { installWindowsIsolatedSpawner } from './startup/windows-startup/windows-isolated-spawner'
 import { dropE2eSpawnLogOutsideE2e } from './startup/testing/e2e-spawn-log-env'
@@ -218,10 +218,7 @@ if (preflightReady) {
       requestDesktopActivation()
     }
   })
-  registerOrcaProtocolClient(app, {
-    platform: process.platform,
-    desktopLaunch: !state.isServeMode && !isBackgroundLaunch() && !isOrcadSidecarLaunch()
-  })
+  // This fork must not take ownership of Orca's desktop protocol handler.
   state.deepLinks.capture(process.argv)
   state.pluginInstallLinks.capture(process.argv)
   // The first renderer pulls on mount; nothing listens this early.
@@ -231,6 +228,15 @@ if (preflightReady) {
   void app.whenReady().then(async () => {
     try {
       await wslHostsGateReady
+      if (!state.isServeMode && !isOrcadSidecarLaunch() && !process.env.ORCA_E2E_USER_DATA_DIR) {
+        const stopTeamService = startOneiroiService(
+          app.getAppPath(),
+          app.isPackaged ? process.resourcesPath : null
+        )
+        // before-quit may be vetoed. A forced app.exit skips Electron's will-quit.
+        app.once('will-quit', stopTeamService)
+        process.once('exit', stopTeamService)
+      }
       await initializeMainProcessReady({
         openMainWindow,
         handleMacAppActivation
@@ -238,7 +244,7 @@ if (preflightReady) {
     } catch (error) {
       const detail = error instanceof Error ? error.message : String(error)
       const message =
-        formatProfileStateStartupFailure(error) ?? `Orca could not finish starting: ${detail}`
+        formatProfileStateStartupFailure(error) ?? `Oneiroi could not finish starting: ${detail}`
       const failureClass = profileStateStartupFailureClass(error)
       if (failureClass !== undefined) {
         recordDurableCrashBreadcrumb(
@@ -303,7 +309,7 @@ if (preflightReady) {
               formatProfileStateStartupFailure(error, translateMain) ??
               translateMain(
                 'startupFailure.finishFailed',
-                'Orca could not finish starting: {{detail}}',
+                'Oneiroi could not finish starting: {{detail}}',
                 { detail }
               ),
             ...(failureClass === 'recovery-required' || failureClass === 'ambiguous-authority'

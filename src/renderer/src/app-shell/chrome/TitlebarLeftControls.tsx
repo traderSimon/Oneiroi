@@ -33,6 +33,7 @@ import {
   useWindowOwnershipSnapshot
 } from '@/lib/workspace/ownership/window-ownership-client'
 import { useMoveBackAction, useMoveBackDestinationLabel } from './window-move-back-action'
+import { OneiroiTeam } from '../OneiroiTeam'
 import { appStoreActions } from '@/store/actions'
 
 type TitlebarControlRole = 'menu' | 'toggle' | 'back' | 'forward'
@@ -188,8 +189,8 @@ export function TitlebarLeftControls({ layout }: { layout: AppChromeLayout }): R
         {showSidebar && !hasCustomTitleBar && showTitlebarAppName && !isSecondaryWindow && (
           <ContextMenu onOpenChange={setAppNameMenuOpen}>
             <ContextMenuTrigger asChild>
-              <div className="titlebar-app-name" aria-label={t('auto.App.5096cbbc86', 'Orca')}>
-                <span className="titlebar-app-name-main">{t('auto.App.5096cbbc86', 'Orca')}</span>
+              <div className="titlebar-app-name" aria-label={t('oneiroi.name', 'Oneiroi')}>
+                <span className="titlebar-app-name-main">{t('oneiroi.name', 'Oneiroi')}</span>
               </div>
             </ContextMenuTrigger>
             {hasOpenedAppNameMenu ? (
@@ -205,6 +206,7 @@ export function TitlebarLeftControls({ layout }: { layout: AppChromeLayout }): R
             ) : null}
           </ContextMenu>
         )}
+        {!isSecondaryWindow && <OneiroiTeam />}
         {showSidebar && (
           <Tooltip>
             <TooltipTrigger asChild>

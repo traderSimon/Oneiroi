@@ -1,0 +1,13 @@
+.DS_Store
+__pycache__/
+*.py[cod]
+*.db*
+*.sqlite*
+*.log
+.env*
+.venv/
+token
+roles.json
+orca/generated/
+dist/
+local/

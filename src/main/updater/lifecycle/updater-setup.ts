@@ -60,21 +60,32 @@ export type UpdaterSetupOptions = {
   onBeforeQuitFailure?: PreQuitCleanupFailureMode
 }
 
+// Oneiroi has no signed release feed yet. Never adopt an Orca binary from the upstream channel.
+const ONEIROI_DESKTOP_UPDATES = false
+
 export class UpdaterSetup extends UpdaterDownloadInstall {
   checkForUpdates(): void {
-    this.checkForUpdatesInBackground()
+    if (ONEIROI_DESKTOP_UPDATES) {
+      this.checkForUpdatesInBackground()
+    }
   }
 
   checkForUpdatesFromMenu(options?: UpdateCheckOptions): void {
+    if (!ONEIROI_DESKTOP_UPDATES) {
+      this.sendStatus({ state: 'not-available', userInitiated: true })
+      return
+    }
     super.checkForUpdatesFromMenu(options)
   }
 
   downloadUpdate(automatic = false): void {
-    super.downloadUpdate(automatic)
+    if (ONEIROI_DESKTOP_UPDATES) {
+      super.downloadUpdate(automatic)
+    }
   }
 
   applyAutomaticUpdatesSetting(): void {
-    if (!this.areBackgroundUpdateChecksEnabled()) {
+    if (!ONEIROI_DESKTOP_UPDATES || !this.areBackgroundUpdateChecksEnabled()) {
       this.clearAutomaticUpdateTimers()
       this.cancelInFlightBackgroundUpdateCheck()
       return
@@ -149,7 +160,7 @@ export class UpdaterSetup extends UpdaterDownloadInstall {
     channel: ReleaseChannel,
     options?: ReleaseBuildListOptions
   ): Promise<ReleaseBuild[]> {
-    return super.listAvailableReleaseBuilds(channel, options)
+    return ONEIROI_DESKTOP_UPDATES ? super.listAvailableReleaseBuilds(channel, options) : []
   }
 
   dismissNudge(): void {
@@ -196,7 +207,7 @@ export class UpdaterSetup extends UpdaterDownloadInstall {
       })
     }
 
-    if (!app.isPackaged) {
+    if (!ONEIROI_DESKTOP_UPDATES || !app.isPackaged) {
       return
     }
 

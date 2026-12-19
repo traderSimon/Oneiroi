@@ -1,8 +1,9 @@
 {
-  "name": "orca",
+  "name": "oneiroi",
+  "productName": "Oneiroi",
   "version": "1.4.214",
-  "description": "Next-gen IDE for parallel agentic development",
-  "homepage": "https://github.com/stablyai/orca",
+  "description": "Oneiroi — project teams for coding agents, based on Orca",
+  "homepage": "https://github.com/traderSimon/Oneiroi",
   "author": "stablyai",
   "bin": {
     "orca": "./out/cli/index.js",
