@@ -1,10 +1,10 @@
-'use strict';
-const $ = (s) => document.querySelector(s);
+'use strict'
+const $ = (s) => document.querySelector(s)
 const esc = (s) =>
   String(s ?? '').replace(
     /[&<>"']/g,
     (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]
-  );
+  )
 const paths = {
   room: 'M5 4h14a2 2 0 012 2v10a2 2 0 01-2 2H9l-5 3v-3a2 2 0 01-1-2V6a2 2 0 012-2M7 9h10m-10 4h6',
   team: 'M15 21v-2a5 5 0 00-5-5H7a5 5 0 00-5 5v2M12 7a4 4 0 11-8 0 4 4 0 018 0m4-4a4 4 0 010 8m2 3a5 5 0 014 5v2',
@@ -25,30 +25,30 @@ const paths = {
   pause: 'M8 5v14M16 5v14',
   edit: 'M16 4l4 4M3 21l5-1L21 7l-4-4L4 16l-1 5Z',
   paper: 'M5 3h10l4 4v14H5V3m9 0v5h5M9 12h6m-6 4h4'
-};
-const icon = (k) => `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${paths[k]}"/></svg>`;
+}
+const icon = (k) => `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${paths[k]}"/></svg>`
 const btn = (a, text, cls = '', id = '', ico = '', disabled = false) =>
-  `<button type="button" data-a="${a}" data-id="${esc(id)}" class="${cls}" ${disabled ? 'disabled' : ''}>${ico ? icon(ico) : ''}${text}</button>`;
-const token = $('meta[name=local-access]').content;
-let projectId = localStorage.getItem('oneiroi.project') || 'demo';
+  `<button type="button" data-a="${a}" data-id="${esc(id)}" class="${cls}" ${disabled ? 'disabled' : ''}>${ico ? icon(ico) : ''}${text}</button>`
+const token = $('meta[name=local-access]').content
+let projectId = localStorage.getItem('oneiroi.project') || 'demo'
 let db,
   active,
   view = 'org',
   tab = 'chat',
   notify,
   snapshot,
-  requestSerial = 0;
-paths.org = 'M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z';
-paths.guide = paths.paper;
+  requestSerial = 0
+paths.org = 'M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z'
+paths.guide = paths.paper
 const pages = {
-  org: '组织总览',
+  org: '团队总览',
   room: '会议室',
   pm: 'PM 跟进',
   tasks: '任务看板',
   book: '知识库',
-  team: '团队成员',
-  guide: '协作图解'
-};
+  team: '成员与身份',
+  guide: '协作指南'
+}
 const labels = {
   review: '评审中',
   decided: '已生效',
@@ -61,111 +61,132 @@ const labels = {
   publish: '已发布',
   pause: '复核请求',
   complete: '已交付'
-};
-const current = () => db.topics.find((t) => t.id === active);
-const role = (r) => (r === 'human' ? '我' : r === 'pm' ? 'PM' : esc(db.roles[r] || r));
+}
+const current = () => db.topics.find((t) => t.id === active)
+const role = (r) => (r === 'human' ? '我' : r === 'pm' ? 'PM' : esc(r))
 const avatar = (r) =>
-  `<span class="avatar ${esc(r)}">${['pm', 'arch', 'dev', 'qa'].includes(r) ? icon(r) : esc(r === 'human' ? '我' : r.slice(0, 2).toUpperCase())}</span>`;
-const tag = (s, name) => `<span class="pill ${esc(s)}">${esc(name || labels[s])}</span>`;
-const stamp = (m) => esc(m.at?.slice(11, 16));
+  `<span class="avatar ${esc(r)}">${['pm', 'arch', 'dev', 'qa'].includes(r) ? icon(r) : esc(r === 'human' ? '我' : r.slice(0, 2).toUpperCase())}</span>`
+const tag = (s, name) => `<span class="pill ${esc(s)}">${esc(name || labels[s])}</span>`
+const stamp = (m) => esc(m.at?.slice(11, 16))
 const itemTitle = (t) =>
-  `<span class="ref">${esc(t.id)} · v${t.version}</span> ${tag(t.status)} ${t.sample ? tag('sample', '演示') : ''}`;
-const reviewers = (t) => Object.values(t.reviews);
-const countTasks = () =>
-  db.topics.reduce(
-    (n, t) => n + (t.status === 'decided' ? t.tasks.filter((x) => !x.done).length : 0),
-    0
-  );
-
-async function api(payload) {
+  `<span class="ref">${esc(t.id)} · v${t.version}</span> ${tag(t.status)} ${t.sample ? tag('sample', '演示') : ''}`
+const reviewers = (t) => Object.values(t.reviews)
+let firstVisit = true
+async function api(payload, signal) {
   const res = await fetch(payload ? '/api/action' : '/api/state', {
+    signal,
     headers: {
       'X-Oneiroi-Project': projectId,
-      Authorization: 'Bearer ' + token,
+      Authorization: `Bearer ${token}`,
       'Content-Type': 'application/json'
     },
     method: payload ? 'POST' : 'GET',
     body: payload ? JSON.stringify(payload) : undefined
-  });
-  const data = await res.json();
+  })
+  const data = await res.json()
   if (!res.ok) {
     if (!payload && data.error === '项目尚未创建' && projectId !== 'demo') {
-      projectId = 'demo';
-      localStorage.removeItem('oneiroi.project');
-      return api();
+      projectId = 'demo'
+      localStorage.removeItem('oneiroi.project')
+      return api()
     }
-    throw Error(data.error || '请检查服务状态');
+    throw new Error(data.error || '请检查服务状态')
   }
-  return data;
+  return data
 }
 function toast(s) {
-  clearTimeout(notify);
-  $('#toast').textContent = s;
-  $('#toast').hidden = false;
-  notify = setTimeout(() => ($('#toast').hidden = true), 3800);
+  clearTimeout(notify)
+  $('#toast').textContent = s
+  $('#toast').hidden = false
+  notify = setTimeout(() => ($('#toast').hidden = true), 3800)
 }
 async function refresh(force = false) {
-  const serial = ++requestSerial;
+  const serial = ++requestSerial
   try {
-    const next = await api();
-    if (serial !== requestSerial) return;
-    const raw = JSON.stringify(next);
-    if (!force && (raw === snapshot || $('#dialog').open)) return;
-    const previous = currentVersion();
+    const next = await api()
+    if (serial !== requestSerial) {
+      return
+    }
+    const raw = JSON.stringify(next)
+    if (!force && (raw === snapshot || $('#dialog').open)) {
+      return
+    }
+    const previous = currentVersion()
     const body = $('#body')?.value,
       target = $('#target')?.value,
-      focus = document.activeElement?.id;
-    const query = $('#query')?.value;
-    db = next;
-    snapshot = raw;
-    if (!current()) active = db.topics[0]?.id;
-    render();
+      focus = document.activeElement?.id
+    const memberFilter = $('#memberSearch')?.value
+    const query = $('#query')?.value
+    const updated = next.intakes.find(
+      (j) =>
+        ['ready', 'question', 'failed'].includes(j.state) &&
+        db?.intakes?.some((old) => old.id === j.id && old.state === 'running')
+    )
+    if (view !== 'staff' && updated) {
+      const label =
+        updated.state === 'question'
+          ? 'PM 有问题等你确认'
+          : updated.state === 'ready'
+            ? '已收到组队建议'
+            : '组队遇到问题，需求已保存'
+      toast(`${updated.title} · ${label}`)
+    }
+    db = next
+    snapshot = raw
+    if (!current()) {
+      active = db.topics[0]?.id
+    }
+    if (firstVisit) {
+      firstVisit = false
+      await window.OneiroiStaff.intakeLanding()
+    }
+    if (view === 'staff' && !force && $('#page .intake')) {
+      window.OneiroiStaff.renderSidebar()
+      return
+    }
+    render()
     if (body && $('#body')) {
-      $('#body').value = body;
-      $('#target').value = target;
-      if (previous !== currentVersion()) toast('提案版本已变化，请核对后再发送');
-      if (focus === 'body') $('#body').focus({ preventScroll: true });
+      $('#body').value = body
+      $('#target').value = target
+      if (previous !== currentVersion()) {
+        toast('提案版本已变化，请核对后再发送')
+      }
+      if (focus === 'body') {
+        $('#body').focus({ preventScroll: true })
+      }
+    }
+    if (memberFilter && $('#memberSearch')) {
+      $('#memberSearch').value = memberFilter
+      $('#memberSearch').dispatchEvent(new Event('input', { bubbles: true }))
+      if (focus === 'memberSearch') {
+        $('#memberSearch').focus({ preventScroll: true })
+      }
     }
     if (query && $('#query')) {
-      $('#query').value = query;
-      filterBook();
-      if (focus === 'query') $('#query').focus();
+      $('#query').value = query
+      filterBook()
+      if (focus === 'query') {
+        $('#query').focus()
+      }
     }
   } catch (err) {
-    toast(err.message === 'Failed to fetch' ? '连接中断，请重新启动本地工作台' : err.message);
+    toast(err.message === 'Failed to fetch' ? '连接中断，请重新启动本地工作台' : err.message)
   }
 }
 function currentVersion() {
-  return db && current()?.version;
+  return db && current()?.version
 }
 function render() {
   const t = current(),
-    room = view === 'room' && t;
-  $('#sidebar').innerHTML = `<div class="brand"><img src="/mark.svg" alt="">Oneiroi</div>
-    <div class="project-switch"><select id="pick" aria-label="切换项目">${db.projects.map((p) => `<option value="${esc(p.id)}" ${projectId === p.id ? 'selected' : ''}>${esc(p.title)}${p.sample ? ' · 演示' : ''}</option>`).join('')}</select>${btn('createProject', '<span aria-label="新建项目"></span>', 'outline', '', 'plus')}</div>
-    ${btn('new', '新建议题', 'primary', '', 'plus')}
-    <nav>${Object.entries(pages)
-      .map(([k, n]) =>
-        btn(
-          'view',
-          n +
-            (k === 'tasks'
-              ? `<small>${countTasks()}</small>`
-              : k === 'team'
-                ? `<small>${Object.keys(db.roles).length}</small>`
-                : ''),
-          'nav ' + (k === view ? 'active' : ''),
-          k,
-          k
-        )
-      )
-      .join('')}</nav>
-    <div class="sidehead">团队议题 · ${db.topics.length}</div>
-    <div>${db.topics.map((x) => btn('topic', `<span class="dot ${x.status}"></span><span>${esc(x.title)}</span>`, 'nav recent ' + (room && x.id === active ? 'current' : ''), x.id)).join('')}</div>
-    <div class="bottom">${btn('mcp', '连接 MCP', 'nav', '', 'plug')}<div class="row"><i class="dot online"></i>本地工作台 · v0.1.0</div></div>`;
+    room = view === 'room' && t
+  window.OneiroiStaff.renderSidebar()
+  document.body.classList.toggle('staff', view === 'staff')
+  if (view === 'staff') {
+    return window.OneiroiStaff.renderIntake()
+  }
   const actions =
     view === 'org'
-      ? btn('createProject', '让 PM 组队', 'primary', '', 'plus')
+      ? btn('new', '新建议题', 'primary', '', 'plus')
       : room
         ? t.status === 'review'
           ? btn('revise', '修订提案', 'outline', '', 'edit', !!t.job) +
@@ -173,17 +194,19 @@ function render() {
               ? btn('publish', '发布决策', 'primary', '', 'done')
               : btn('meeting', t.job ? '会议进行中' : '召开会议', 'primary', '', 'play', !!t.job))
           : btn('revise', '发起复核', 'primary', '', 'edit')
-        : btn('new', '新建议题', 'primary', '', 'plus');
+        : btn('new', '新建议题', 'primary', '', 'plus')
   $('#bar').innerHTML =
-    `<div class="row">${btn('menu', '<span aria-label="菜单"></span>', 'mobile', '', 'menu')}<span class="muted desktop">${esc(db.project.title).slice(0, 24)} <span class="slash">/</span></span><strong>${pages[view]}</strong></div><div class="row">${actions}</div>`;
-  $('#page').innerHTML = room ? meeting(t) : directory();
+    `<div class="row">${btn('menu', '<span aria-label="菜单"></span>', 'mobile', '', 'menu')}${btn('staff-pane', '<span class="sr">展开侧栏</span>', 'unfold', '', 'pane')}<span class="muted desktop">${esc(db.project.title.slice(0, 24))} <span class="slash">/</span></span><strong>${pages[view]}</strong></div><div class="row">${actions}</div>`
+  $('#page').innerHTML = room ? meeting(t) : directory()
 }
 function meeting(t) {
   const v = t.version,
     votes = reviewers(t),
-    blocked = votes.filter((r) => r.verdict === 'change').length;
-  const d = t.status === 'decided' ? t.decisions.at(-1) : null;
-  const history = t.messages.filter((m) => m.version === v && m.kind !== 'event' && m.kind !== 'plan');
+    blocked = votes.filter((r) => r.verdict === 'change').length
+  const d = t.status === 'decided' ? t.decisions.at(-1) : null
+  const history = t.messages.filter(
+    (m) => m.version === v && m.kind !== 'event' && m.kind !== 'plan'
+  )
   return `<div class="meeting"><div class="main">
     <div class="tags eyebrow">${itemTitle(t)}</div>
     <h1>${esc(t.title)}</h1><p class="intro">${esc(t.goal)}</p>
@@ -210,7 +233,7 @@ function meeting(t) {
     </div>
     <aside class="rail"><section><div class="spread"><h3>领域评审</h3><small>${votes.length} / ${t.reviewers.length} 已回复</small></div>
     ${t.reviewers.map((r) => `<div class="person">${avatar(r)}${role(r)}${t.reviews[r] ? tag(t.reviews[r].verdict) : tag('', '待回应')}</div>`).join('')}
-    ${t.status === 'review' ? `<div class="spread"><small>${blocked ? blocked + ' 项修改意见' : t.canPublish ? '满足发布条件' : '等待领域确认'}</small>${btn('review', '代录意见', 'text', '', '', !!t.job)}</div>` : ''}
+    ${t.status === 'review' ? `<div class="spread"><small>${blocked ? `${blocked} 项修改意见` : t.canPublish ? '满足发布条件' : '等待领域确认'}</small>${btn('review', '代录意见', 'text', '', '', !!t.job)}</div>` : ''}
     </section>
     ${t.walkthrough && v === 1 && t.status === 'review' ? `<section><h3>试一试</h3><div><p class="muted">让 PM 采纳异议，调整方案后再请三位成员复核。</p></div>${btn('walkthrough', '体验第二轮评审 →', 'wide outline', '', '', !!t.job)}<small>使用预置示例，不消耗模型额度</small></section>` : ''}
     <section><div class="spread"><h3>任务分工</h3>${btn('tab', '查看全部', 'text', 'tasks')}</div>
@@ -219,37 +242,40 @@ function meeting(t) {
     ${t.depends.length ? `<section><h3>依赖决策</h3>${t.depends.map((id) => btn('topic', esc(db.topics.find((x) => x.id === id)?.title), 'text', id, 'book')).join('')}</section>` : ''}
     <section>${btn('draft', '记录知识草稿', 'wide outline', '', 'paper')}
     ${t.status === 'review' && t.canPublish ? btn('meeting', '整理会议纪要', 'wide outline', '', 'pm') : ''}
-    ${t.status !== 'paused' ? btn('pause', '暂停并提出复核', 'wide danger', '', 'pause') : ''}</section></aside></div>`;
+    ${t.status !== 'paused' ? btn('pause', '暂停并提出复核', 'wide danger', '', 'pause') : ''}</section></aside></div>`
 }
 function entry(m) {
-  return `<div class="entry">${avatar(m.author)}<div class="grow"><div class="tags"><b>${role(m.author)}</b>${m.to !== 'all' ? `<small>→ ${role(m.to)}</small>` : ''}${labels[m.kind] ? tag(m.kind) : ''}<time>${stamp(m)}</time></div><p>${esc(m.body)}</p></div></div>`;
+  return `<div class="entry">${avatar(m.author)}<div class="grow"><div class="tags"><b>${role(m.author)}</b>${m.to !== 'all' ? `<small>→ ${role(m.to)}</small>` : ''}${labels[m.kind] ? tag(m.kind) : ''}<time>${stamp(m)}</time></div><p>${esc(m.body)}</p></div></div>`
 }
 function taskCards(t, global = false) {
   return t.tasks
     .map(
       (x) => `<div class="card">
     <div class="spread"><div class="row">${avatar(x.owner)}<b>${role(x.owner)}</b>${tag(t.status === 'decided' && x.done ? 'agree' : '', t.status === 'paused' ? '已冻结' : x.done ? '已交付' : t.status === 'decided' ? '待交付' : '待决策')}</div>
-    ${!x.done && t.status === 'decided' ? btn('complete', '登记交付', 'outline', t.id + '/' + x.id) : ''}</div>
+    ${!x.done && t.status === 'decided' ? btn('complete', '登记交付', 'outline', `${t.id}/${x.id}`) : ''}</div>
     <p>${esc(x.title)}</p>${x.evidence ? `<small>交付证据 · ${esc(x.evidence)}</small>` : ''}
-    ${global ? btn('topic', esc(t.title) + ' ↗', 'text', t.id) : ''}</div>`
+    ${global ? btn('topic', `${esc(t.title)} ↗`, 'text', t.id) : ''}</div>`
     )
-    .join('');
+    .join('')
 }
 function decision(d) {
-  return `<p>${esc(d.conclusion)}</p><p><b>影响范围</b>　${esc(d.impact)}</p><p><b>复核条件</b>　${esc(d.revisit)}</p>`;
+  return `<p>${esc(d.conclusion)}</p><p><b>影响范围</b>　${esc(d.impact)}</p><p><b>复核条件</b>　${esc(d.revisit)}</p>`
 }
 function versions(t) {
   return `<div class="card"><div class="tags">${itemTitle(t)}</div>
-    ${t.status === 'decided' ? decision(t.decisions.at(-1)) : t.minutes ? '<h3>纪要草稿</h3>' + decision(t.minutes) : `<p>${esc(t.summary)}</p>`}
+    ${t.status === 'decided' ? decision(t.decisions.at(-1)) : t.minutes ? `<h3>纪要草稿</h3>${decision(t.minutes)}` : `<p>${esc(t.summary)}</p>`}
     ${t.drafts
       .filter((d) => d.version === t.version)
-      .map((d) => `<details><summary>草稿 · ${esc(d.source)}</summary><p>${esc(d.body)}</p></details>`)
+      .map(
+        (d) => `<details><summary>草稿 · ${esc(d.source)}</summary><p>${esc(d.body)}</p></details>`
+      )
       .join('')}</div>
     ${t.archive
-      .slice()
-      .reverse()
+      .map((_, i) => t.archive[t.archive.length - 1 - i])
       .map(
-        (a) => `<details class="card"><summary>v${a.version} · 历史记录 · ${esc(a.summary)}</summary>
+        (
+          a
+        ) => `<details class="card"><summary>v${a.version} · 历史记录 · ${esc(a.summary)}</summary>
     ${t.decisions
       .filter((d) => d.version === a.version)
       .map(decision)
@@ -260,58 +286,69 @@ function versions(t) {
       .join('')}
     ${a.tasks.map((x) => `<p>${role(x.owner)} · ${esc(x.title)}<small>${esc(x.evidence)}</small></p>`).join('')}</details>`
       )
-      .join('')}`;
+      .join('')}`
 }
 function followup() {
+  /** @type {[string, string[]][]} */
   const groups = [
     ['暂停与异常', []],
     ['尚有分歧', []],
     ['等待评审', []],
     ['可以发布', []],
     ['跟进交付', []]
-  ];
+  ]
   for (const t of db.topics) {
-    const missing = t.reviewers.filter((k) => !t.reviews[k]);
-    const objections = t.reviewers.filter((k) => t.reviews[k]?.verdict === 'change');
-    const pending = t.tasks.filter((task) => !task.done);
+    const missing = t.reviewers.filter((k) => !t.reviews[k])
+    const objections = t.reviewers.filter((k) => t.reviews[k]?.verdict === 'change')
+    const pending = t.tasks.filter((task) => !task.done)
     let i = 0,
-      reason = '';
-    if (t.status === 'paused') reason = t.pauseReason;
-    else if (t.job) {
-      i = 2;
-      reason = esc(t.job.stage);
-    } else if (t.error) reason = t.error;
-    else if (t.status === 'decided') {
-      if (!pending.length) continue;
-      i = 4;
-      reason = pending.map((x) => role(x.owner) + ' · ' + esc(x.title)).join('\n');
+      reason = ''
+    if (t.status === 'paused') {
+      reason = t.pauseReason
+    } else if (t.job) {
+      i = 2
+      reason = esc(t.job.stage)
+    } else if (t.error) {
+      reason = t.error
+    } else if (t.status === 'decided') {
+      if (!pending.length) {
+        continue
+      }
+      i = 4
+      reason = pending.map((x) => `${role(x.owner)} · ${esc(x.title)}`).join('\n')
     } else if (objections.length) {
-      i = 1;
-      reason = objections.map((k) => role(k) + ' · ' + esc(t.reviews[k].reason)).join('\n');
+      i = 1
+      reason = objections.map((k) => `${role(k)} · ${esc(t.reviews[k].reason)}`).join('\n')
     } else if (missing.length) {
-      i = 2;
-      reason = missing.map(role).join('、') + ' 尚未回应';
+      i = 2
+      reason = `${missing.map(role).join('、')} 尚未回应`
     } else if (t.canPublish) {
-      i = 3;
-      reason = esc(t.minutes?.conclusion || t.summary);
+      i = 3
+      reason = esc(t.minutes?.conclusion || t.summary)
     } else {
-      i = 1;
-      reason = '所有评审均认为不涉及本领域。请重新确认评审人。';
+      i = 1
+      reason = '所有评审均认为不涉及本领域。请重新确认评审人。'
     }
     groups[i][1].push(
       `<button class="card" data-a="topic" data-id="${t.id}"><div class="tags">${itemTitle(t)}</div><h3>${esc(t.title)}</h3><p>${!i ? esc(reason) : reason}</p></button>`
-    );
+    )
   }
   return (
     groups
       .filter(([, items]) => items.length)
-      .map(([title, items]) => `<h2 class="sidehead">${title} · ${items.length}</h2>${items.join('')}`)
+      .map(
+        ([title, items]) => `<h2 class="sidehead">${title} · ${items.length}</h2>${items.join('')}`
+      )
       .join('') || '<div class="empty">暂无需要跟进的事项。</div>'
-  );
+  )
 }
 function directory() {
-  if (view === 'guide') return '<iframe title="组织协作图解" class="guide" src="/guide"></iframe>';
-  if (view === 'org' || view === 'team') return organization(view === 'org');
+  if (view === 'guide') {
+    return '<iframe title="组织协作图解" class="guide" src="/guide"></iframe>'
+  }
+  if (view === 'org' || view === 'team') {
+    return organization(view === 'org')
+  }
   const contents = {
     room: () => '<div class="empty">创建第一个议题，邀请受影响的成员参与决策。</div>',
     pm: () => followup(),
@@ -327,32 +364,32 @@ function directory() {
           .join('') || '<small>尚未有生效决策</small>'
       }
       <h2 class="sidehead">知识草稿 · 仅供参考</h2>${db.topics.flatMap((t) => t.drafts.map((d) => `<button class="card" data-a="topic" data-id="${t.id}"><small>${esc(t.title)} · v${d.version} · ${role(d.author)} · ${esc(d.source)}</small><p>${esc(d.body)}</p></button>`)).join('') || '<small>暂无草稿</small>'}`
-  };
+  }
   const intro = {
     pm: '按状态汇总需要处理的事项。查看原文和证据后，再决定是否召集会议。此页不会调用模型。',
     tasks: '决策生效后可登记交付证据。暂停时，相关任务会同步冻结。',
     book: '只有生效决策可以作为当前依据。历史版本和讨论保存在原议题。',
     room: '从目标开始，把相关成员拉到同一个讨论里。'
-  };
-  return `<div class="listpage"><h1>${pages[view]}</h1><p class="intro">${intro[view]}</p>${contents[view]()}</div>`;
+  }
+  return `<div class="listpage"><h1>${pages[view]}</h1><p class="intro">${intro[view]}</p>${contents[view]()}</div>`
 }
 function filterBook() {
-  const q = $('#query').value.trim().toLowerCase();
+  const q = $('#query').value.trim().toLowerCase()
   document
     .querySelectorAll('.listpage .card')
-    .forEach((el) => (el.hidden = !el.textContent.toLowerCase().includes(q)));
+    .forEach((el) => (el.hidden = !el.textContent.toLowerCase().includes(q)))
 }
 function roleOptions(id, roles = Object.keys(db.roles)) {
   return roles
     .map((k) => `<option value="${esc(k)}" ${k === id ? 'selected' : ''}>${role(k)}</option>`)
-    .join('');
+    .join('')
 }
 
 function field(key, label, value = '', rows = 3, hint = '') {
-  return `<label for="f-${key}">${label}</label>${rows ? `<textarea id="f-${key}" name="${key}" rows="${rows}" placeholder="${esc(hint)}" required maxlength="6000">${esc(value)}</textarea>` : `<input id="f-${key}" name="${key}" placeholder="${esc(hint)}" value="${esc(value)}" required maxlength="${key === 'title' ? 120 : 512}">`}`;
+  return `<label for="f-${key}">${label}</label>${rows ? `<textarea id="f-${key}" name="${key}" rows="${rows}" placeholder="${esc(hint)}" required maxlength="6000">${esc(value)}</textarea>` : `<input id="f-${key}" name="${key}" placeholder="${esc(hint)}" value="${esc(value)}" required maxlength="${key === 'title' ? 120 : 512}">`}`
 }
 const taskRow = (task = {}) =>
-  `<div class="row taskrow"><select name="owner" aria-label="负责人">${roleOptions(task.owner || 'dev')}</select><input maxlength="256" name="task" required placeholder="交付物与验收条件" value="${esc(task.title)}">${btn('removeTask', '<span aria-label="移除任务"></span>', '', '', 'close')}</div>`;
+  `<div class="row taskrow"><select name="owner" aria-label="负责人">${roleOptions(task.owner || 'dev')}</select><input maxlength="256" name="task" required placeholder="交付物与验收条件" value="${esc(task.title)}">${btn('removeTask', '<span aria-label="移除任务"></span>', '', '', 'close')}</div>`
 function proposalForm(t) {
   return `<label>受影响的评审成员</label>${Object.keys(db.roles)
     .filter((r) => r !== 'pm')
@@ -370,7 +407,7 @@ function proposalForm(t) {
         }>${role(r)}</label>`
     )
     .join('')}
-    <label>任务与负责人</label><div id="taskrows">${(t?.tasks || [{}]).map(taskRow).join('')}</div>${btn('addTask', '添加任务', 'text', '', 'plus')}`;
+    <label>任务与负责人</label><div id="taskrows">${(t?.tasks || [{}]).map(taskRow).join('')}</div>${btn('addTask', '添加任务', 'text', '', 'plus')}`
 }
 function modes() {
   return `<option value="manual">仅本地协作，不调用模型</option>${Object.entries(db.modes)
@@ -378,58 +415,74 @@ function modes() {
       ([k, ok]) =>
         `<option value="${k}" ${ok ? '' : 'disabled'}>${k === 'codex' ? 'Codex' : 'Claude Code'} · ${ok ? '使用本机 CLI' : '未检测到'}</option>`
     )
-    .join('')}`;
+    .join('')}`
 }
 const warning =
-  '<p>选择模型会把本议题内容、相关讨论和已引用决策发给对应服务，使用本机登录额度。每位评审最多两轮，PM 负责拆解或整理。不会修改项目代码。</p>';
+  '<p>选择模型会把本议题内容、相关讨论和已引用决策发给对应服务，使用本机登录额度。每位评审最多两轮，PM 负责拆解或整理。若组队时选择了代码摘录，参会成员也会收到。不会修改项目代码。</p>'
 function modal(title, content, submit, handler) {
-  const d = $('#dialog');
+  const d = $('#dialog')
   d.innerHTML = `<form id="modalform"><div class="spread"><h2>${title}</h2>${btn('close', '<span aria-label="关闭"></span>', '', '', 'close')}</div>
     ${content}<div class="notice" id="err" hidden></div>
-    <div class="row footer">${btn('close', submit ? '取消' : '关闭')}${submit ? `<button class="primary" id="confirm">${submit}</button>` : ''}</div></form>`;
+    <div class="row footer">${btn('close', submit ? '取消' : '关闭')}${submit ? `<button class="primary" id="confirm">${submit}</button>` : ''}</div></form>`
   $('#modalform').onsubmit = async (e) => {
-    e.preventDefault();
-    if (!submit || $('#confirm').disabled) return;
-    const f = new FormData(e.target);
-    $('#confirm').disabled = true;
-    try {
-      const done = await handler(Object.fromEntries(f), f);
-      if (done === false) return;
-      d.close();
-      await refresh(true);
-    } catch (err) {
-      $('#err').hidden = false;
-      $('#err').textContent = err.message;
-      $('#confirm').disabled = false;
-      $('#err').scrollIntoView({ block: 'nearest' });
+    e.preventDefault()
+    if (!submit || $('#confirm').disabled) {
+      return
     }
-  };
-  d.showModal();
+    const f = new FormData(e.target)
+    $('#confirm').disabled = true
+    try {
+      const done = await handler(Object.fromEntries(f), f)
+      if (done === false) {
+        return
+      }
+      d.close()
+      await refresh(true)
+    } catch (err) {
+      $('#err').hidden = false
+      $('#err').textContent = err.message
+      $('#confirm').disabled = false
+      $('#err').scrollIntoView({ block: 'nearest' })
+    }
+  }
+  d.showModal()
 }
 function extractPlan(f) {
   const reviewers = f.getAll('reviewers'),
-    titles = f.getAll('task');
-  if (!reviewers.length || !titles.length) throw Error('至少邀请一名评审并指定一项任务');
-  return { reviewers, tasks: f.getAll('owner').map((owner, i) => ({ owner, title: titles[i] })) };
+    titles = f.getAll('task')
+  if (!reviewers.length || !titles.length) {
+    throw new Error('至少邀请一名评审并指定一项任务')
+  }
+  return { reviewers, tasks: f.getAll('owner').map((owner, i) => ({ owner, title: titles[i] })) }
 }
 function syncMode() {
-  const manual = $('#engine').value === 'manual';
-  $('#manual').hidden = !manual;
-  $('#manual').disabled = !manual;
-  $('#confirm').textContent = manual ? '创建议题' : '交给 PM 开会';
+  const manual = $('#engine').value === 'manual'
+  $('#manual').hidden = !manual
+  $('#manual').disabled = !manual
+  $('#confirm').textContent = manual ? '创建议题' : '交给 PM 开会'
 }
 function mcpConfig(r) {
-  const cfg = {
-    command: db.python,
-    args: [db.adapter, '--project', projectId, '--role', r],
-    env: { ONEIROI_URL: location.origin }
-  };
-  $('#config').textContent = JSON.stringify({ mcpServers: { ['team-' + r]: cfg } }, null, 2);
+  const command = db.python,
+    args = [db.adapter, '--project', projectId, '--role', r]
+  const env = { ONEIROI_URL: location.origin, ONEIROI_HOME: db.home }
+  const server = `oneiroi-${projectId}-${r}`
+  const q = JSON.stringify
+  $('#config').textContent =
+    $('#connectClient').value === 'codex'
+      ? `[mcp_servers.${server}]
+command = ${q(command)}
+args = ${q(args)}
+
+[mcp_servers.${server}.env]
+ONEIROI_URL = ${q(env.ONEIROI_URL)}
+ONEIROI_HOME = ${q(env.ONEIROI_HOME)}`
+      : q({ mcpServers: { [server]: { command, args, env } } }, null, 2)
+  $('#connectScope').textContent = `${db.project.title}  /  ${projectId}  /  ${r}`
 }
 async function handle(a, id, el) {
-  const t = current();
+  const t = current()
   const act = (op, extra = {}, x = t) =>
-    api({ action: op, id: x?.id, version: x?.version, actor: 'human', ...extra });
+    api({ action: op, id: x?.id, version: x?.version, actor: 'human', ...extra })
   if (
     [
       'createProject',
@@ -440,53 +493,77 @@ async function handle(a, id, el) {
       'computeTeam',
       'acceptTeam'
     ].includes(a)
-  )
-    return projectAction(a, id, el);
-  if (a === 'menu') return $('#sidebar').classList.toggle('shown');
-  $('#sidebar').classList.remove('shown');
-  if ($('#dialog').open && ['topic', 'mcp'].includes(a)) $('#dialog').close();
-  if (a === 'close') return $('#dialog').close();
-  if (a === 'addTask') {
-    if (document.querySelectorAll('.taskrow').length < 12)
-      $('#taskrows').insertAdjacentHTML('beforeend', taskRow());
-    return;
+  ) {
+    return projectAction(a, id, el)
   }
-  if (a === 'removeTask') return el.closest('.taskrow').remove();
+  if (a.startsWith('repo-')) {
+    return window.OneiroiRepos.manageAction(a, id)
+  }
+  if (a.startsWith('staff-')) {
+    return window.OneiroiStaff.handleIntake(a, id, el)
+  }
+  if (a === 'menu') {
+    return $('#sidebar').classList.toggle('shown')
+  }
+  $('#sidebar').classList.remove('shown')
+  if ($('#dialog').open && ['topic', 'mcp'].includes(a)) {
+    $('#dialog').close()
+  }
+  if (a === 'close') {
+    return $('#dialog').close()
+  }
+  if (a === 'addTask') {
+    if (document.querySelectorAll('.taskrow').length < 12) {
+      $('#taskrows').insertAdjacentHTML('beforeend', taskRow())
+    }
+    return
+  }
+  if (a === 'removeTask') {
+    return el.closest('.taskrow').remove()
+  }
   if (a === 'copy') {
-    await navigator.clipboard.writeText($('#config').textContent);
-    el.innerText = '已复制';
-    return;
+    await navigator.clipboard.writeText($('#config').textContent)
+    el.innerText = '已复制'
+    return
   }
   if (a === 'view' || a === 'tab' || a === 'topic') {
+    window.OneiroiStaff.leaveIntake()
     if (a === 'view') {
-      view = id;
-      if (view === 'room') tab = 'chat';
+      view = id
+      if (view === 'room') {
+        tab = 'chat'
+      }
     }
     if (a === 'topic') {
-      const fromBook = view === 'book';
-      active = id;
-      view = 'room';
-      tab = fromBook ? 'history' : 'chat';
+      const fromBook = view === 'book'
+      active = id
+      view = 'room'
+      tab = fromBook ? 'history' : 'chat'
     }
-    if (a === 'tab') tab = id;
-    render();
-    window.scrollTo(0, 0);
-    return;
+    if (a === 'tab') {
+      tab = id
+    }
+    render()
+    window.scrollTo(0, 0)
+    return
   }
   if (a === 'mcp') {
     modal(
-      '连接岗位工具',
-      `<p>每个 Bot 只添加自己岗位的 MCP 配置。新会话可调用 my_tasks、discussion_read 和 knowledge_search 获取团队信息。</p>
-      <select id="connectRole" aria-label="岗位">${roleOptions(id || 'pm')}</select><pre id="config"></pre>
-      ${btn('copy', '复制 MCP 配置', 'outline')}
-      <p>该配置适用于同机、默认数据目录。岗位共用本机数据，请仅接入可信 Bot。安装侧栏和配置其他目录的方法见仓库 orca/README.md。</p>`
-    );
-    mcpConfig(id || 'pm');
-    $('#connectRole').onchange = (e) => mcpConfig(e.target.value);
-    return;
+      '连接独立成员',
+      `<p>每个 Agent 只连接一个团队内的一名成员。在对应代码库打开独立会话，避免让多个项目共用同一份全局配置。</p>
+      <div class="row"><select id="connectRole" aria-label="岗位">${roleOptions(id || 'pm')}</select>
+      <select id="connectClient" aria-label="客户端"><option value="codex">Codex · config.toml</option><option value="json">Claude Code · JSON</option></select></div>
+      <p id="connectScope"></p><pre id="config"></pre>
+      ${btn('copy', '复制 MCP 配置', 'outline', '', 'paper')}
+      <p>用 my_tasks 确认团队和身份。${db.project.allowCodeSearch ? '已启用 code_search，可跨仓检索或指定单个仓库。' : '在「管理仓库」开启授权后，成员就能用 code_search 跨仓查找代码。'}本地同一系统账号下请只接入可信的 Agent。</p>`
+    )
+    const update = () => mcpConfig($('#connectRole').value)
+    $('#connectRole').onchange = $('#connectClient').onchange = update
+    update()
+    return
   }
   if (a === 'new') {
-    const deps = db.topics.filter((x) => x.status === 'decided');
+    const deps = db.topics.filter((x) => x.status === 'decided')
     modal(
       '新建议题',
       `${field('title', '议题名称', '', 0, '例如，搜索服务是否应该拆分')}${field('goal', '目标、约束和已有证据', '', 3, '说明要解决的问题，以及哪些结果可以验收。')}
@@ -501,7 +578,7 @@ async function handle(a, id, el) {
             : {
                 reviewers: [Object.keys(db.roles).find((key) => key !== 'pm')],
                 tasks: [{ owner: 'pm', title: '明确目标并拆分交付物' }]
-              };
+              }
         const response = await api({
           action: 'open',
           actor: 'human',
@@ -509,42 +586,44 @@ async function handle(a, id, el) {
           goal,
           depends: f.getAll('depends'),
           ...plan
-        });
-        active = response.id;
-        view = 'room';
-        tab = 'chat';
-        window.scrollTo(0, 0);
+        })
+        active = response.id
+        view = 'room'
+        tab = 'chat'
+        window.scrollTo(0, 0)
         if (mode !== 'manual') {
           try {
-            await act('meeting', { job: 'plan', mode }, { id: active, version: 1 });
+            await act('meeting', { job: 'plan', mode }, { id: active, version: 1 })
           } catch (e) {
-            toast('议题已保存。' + e.message);
+            toast(`议题已保存。${e.message}`)
           }
         }
       }
-    );
-    $('#engine').onchange = syncMode;
-    syncMode();
-    return;
+    )
+    $('#engine').onchange = syncMode
+    syncMode()
+    return
   }
-  if (a === 'revise')
+  if (a === 'revise') {
     return modal(
-      '修订提案 · v' + (t.version + 1),
+      `修订提案 · v${t.version + 1}`,
       `<p>旧版评审与证据将归档。新一轮会重新征求意见，依赖原决策的议题会暂停。</p>${field('summary', '新方案与取舍', t.summary, 4)}${proposalForm(t)}`,
       '发起新一轮评审',
       async ({ summary }, f) => {
-        await act('revise', { summary, ...extractPlan(f) });
-        tab = 'chat';
+        await act('revise', { summary, ...extractPlan(f) })
+        tab = 'chat'
       }
-    );
-  if (a === 'pause')
+    )
+  }
+  if (a === 'pause') {
     return modal(
       '暂停并提出复核',
       `<p>当前决策立即停止生效，所有显式依赖本议题的任务一起冻结。已发出的模型请求可能仍消耗额度。</p>${field('reason', '新证据或失效原因')}`,
       '确认暂停',
       (f) => act('pause', f)
-    );
-  if (a === 'review')
+    )
+  }
+  if (a === 'review') {
     return modal(
       '代录评审意见',
       `<p>仅记录你已经从成员处获得的意见，或用于本地演练。不会调用模型。</p>
@@ -552,43 +631,48 @@ async function handle(a, id, el) {
     <label>意见</label><select name="verdict"><option value="change">需修改</option><option value="agree">同意</option><option value="unaffected">无影响</option></select>${field('reason', '依据、影响范围与验证方式')}`,
       '记录意见',
       ({ member, reason, verdict }) =>
-        act('review', { actor: member, reason: '[用户代录] ' + reason, verdict })
-    );
-  if (a === 'draft')
+        act('review', { actor: member, reason: `[用户代录] ${reason}`, verdict })
+    )
+  }
+  if (a === 'draft') {
     return modal(
       '记录知识草稿',
-      field('body', '适用范围、结论和例外') + field('source', '依据或出处', t.id + ' v' + t.version, 0),
+      field('body', '适用范围、结论和例外') +
+        field('source', '依据或出处', `${t.id} v${t.version}`, 0),
       '保存到知识库',
       (f) => act('draft', f)
-    );
-  if (a === 'publish')
+    )
+  }
+  if (a === 'publish') {
     return modal(
       '发布到团队知识库',
       `<p>核对评审结果与适用边界。发布后各成员即可提交任务证据。</p>${field('conclusion', '最终方案', t.minutes?.conclusion || t.summary)}${field('impact', '影响范围与通知对象', t.minutes?.impact || '', 2)}${field('revisit', '出现什么情况要重新讨论', t.minutes?.revisit || '', 2)}`,
       '确认发布',
       async (f) => {
-        await act('publish', f);
-        toast('已发布到知识库');
+        await act('publish', f)
+        toast('已发布到知识库')
       }
-    );
+    )
+  }
   if (a === 'complete') {
-    const [key, task] = id.split('/');
-    const topic = db.topics.find((x) => x.id === key);
+    const [key, task] = id.split('/')
+    const topic = db.topics.find((x) => x.id === key)
     return modal(
       '登记交付',
       field('evidence', '结果与验证证据', '', 4, '提交编号、验证命令、测试结果或文档路径…'),
       '确认已交付',
       (f) => act('complete', { task, ...f }, topic)
-    );
+    )
   }
   if (a === 'meeting') {
-    const opts = Object.entries(db.modes).filter(([, ok]) => ok);
-    if (!opts.length)
+    const opts = Object.entries(db.modes).filter(([, ok]) => ok)
+    if (!opts.length) {
       return modal(
         '本机尚未安装 CLI',
         '<p>请安装并登录 Codex 或 Claude Code，或用接入 MCP 的 Bot 开展异步评审。</p>'
-      );
-    const blank = !reviewers(t).length;
+      )
+    }
+    const blank = !reviewers(t).length
     return modal(
       '召开团队会议',
       `<label>模型服务</label><select name="mode">${opts.map(([m]) => `<option value="${m}">${m === 'codex' ? 'Codex' : 'Claude Code'}</option>`).join('')}</select>
@@ -599,27 +683,32 @@ async function handle(a, id, el) {
     <p>当前邀请 ${t.reviewers.map(role).join('、')}。按原分工开会最多调用 ${t.reviewers.length * 2 + 1} 次模型。重新拆解最多调用 8 次。</p>${warning}`,
       '开始会议',
       (f) => act('meeting', f)
-    );
+    )
   }
   if (a === 'walkthrough') {
-    await act('walkthrough');
-    tab = 'chat';
-    await refresh(true);
-    window.scrollTo(0, 0);
-    toast('示例已修订并复核，可在右上角发布决策');
+    await act('walkthrough')
+    tab = 'chat'
+    await refresh(true)
+    window.scrollTo(0, 0)
+    toast('示例已修订并复核，可在右上角发布决策')
   }
 }
 document.addEventListener('click', (e) => {
-  const el = e.target.closest('[data-a]');
-  if (el) handle(el.dataset.a, el.dataset.id, el).catch((err) => toast(err.message));
-  else if (!e.target.closest('#sidebar')) $('#sidebar').classList.remove('shown');
-});
+  const el = e.target.closest('[data-a]')
+  if (el) {
+    handle(el.dataset.a, el.dataset.id, el).catch((err) => toast(err.message))
+  } else if (!e.target.closest('#sidebar')) {
+    $('#sidebar').classList.remove('shown')
+  }
+})
 document.addEventListener('submit', async (e) => {
-  if (e.target.id !== 'compose') return;
-  e.preventDefault();
+  if (e.target.id !== 'compose') {
+    return
+  }
+  e.preventDefault()
   const t = current(),
     input = $('#body'),
-    to = $('#target').value;
+    to = $('#target').value
   try {
     await api({
       action: 'message',
@@ -628,71 +717,81 @@ document.addEventListener('submit', async (e) => {
       body: input.value,
       id: t.id,
       version: t.version
-    });
-    input.value = '';
-    await refresh(true);
-    $('#compose')?.scrollIntoView({ block: 'end' });
+    })
+    input.value = ''
+    await refresh(true)
+    $('#compose')?.scrollIntoView({ block: 'end' })
   } catch (err) {
-    toast(err.message);
+    toast(err.message)
   }
-});
+})
 document.addEventListener('input', (e) => {
-  if (e.target.id === 'query') filterBook();
-});
-refresh(true);
-setInterval(() => {
-  if (!document.hidden) refresh();
-}, 3000);
+  if (e.target.id === 'query') {
+    filterBook()
+  }
+  if (e.target.id === 'memberSearch') {
+    const term = e.target.value.trim().toLowerCase()
+    let visible = 0
+    document.querySelectorAll('.employee').forEach((row) => {
+      row.hidden = !row.textContent.toLowerCase().includes(term)
+      if (!row.hidden) {
+        visible++
+      }
+    })
+    $('#visibleCount').textContent = `${visible} 位成员`
+  }
+})
 
 function assigned(member) {
   const tasks = db.topics.flatMap((t) =>
     t.tasks.filter((x) => x.owner === member && !x.done).map((x) => ({ ...x, topic: t }))
-  );
+  )
   const reviews = db.topics.filter(
     (t) => t.status === 'review' && t.reviewers.includes(member) && !t.reviews[member]
-  );
+  )
   const objections = db.topics.filter(
     (t) =>
       t.status === 'review' &&
       (member === 'pm'
         ? reviewers(t).some((v) => v.verdict === 'change')
         : t.reviews[member]?.verdict === 'change')
-  );
-  return { tasks, reviews, objections };
+  )
+  return { tasks, reviews, objections }
 }
 function organization(overview) {
-  const p = db.project;
+  const p = db.project
   const jobs = db.topics.flatMap((t) => t.tasks),
-    complete = jobs.filter((x) => x.done).length;
-  const waiting = db.topics.filter((t) => t.status === 'review').length;
-  const effective = db.topics.filter((t) => t.status === 'decided');
+    complete = jobs.filter((x) => x.done).length
+  const waiting = db.topics.filter((t) => t.status === 'review').length
+  const effective = db.topics.filter((t) => t.status === 'decided')
   const members = p.members
     .map((m) => {
-      const { tasks, reviews, objections } = assigned(m.id);
+      const { tasks, reviews, objections } = assigned(m.id)
       const status = objections.length
         ? tag('change', m.id === 'pm' ? '待协调' : '有异议')
         : reviews.length
           ? tag('sample', '待评审')
           : tasks.length
             ? tag('agree', '有任务')
-            : tag('', '暂无待办');
-      const headline = objections[0]?.title || reviews[0]?.title || tasks[0]?.title || '暂无当前事项';
-      return `<button class="employee" data-a="person" data-id="${esc(m.id)}"><div class="spread"><div class="row">${avatar(m.id)}<div><b>${esc(m.name)}</b><small>${esc(m.role)} · ${esc(m.id)}</small></div></div>${status}</div><p>${esc(m.scope)}</p>
-       <div class="now">${icon(objections.length ? 'room' : 'todo')}<span>${esc(headline)}</span></div></button>`;
+            : tag('', '暂无待办')
+      const headline =
+        objections[0]?.title || reviews[0]?.title || tasks[0]?.title || '暂无当前事项'
+      return `<button class="employee" data-a="person" data-id="${esc(m.id)}"><div class="spread"><div class="row">${avatar(m.id)}<div><b>${esc(m.id)}</b><small>${esc(m.role)}</small></div></div>${status}</div><p>${esc(m.scope)}</p>
+       <div class="now">${icon(objections.length ? 'room' : 'todo')}<span>${esc(headline)}</span></div></button>`
     })
-    .join('');
+    .join('')
   return `<div class="overview">
     <div class="tags">${p.sample ? tag('sample', '演示项目') : ''}<span class="ref">${esc(p.id)}</span></div>
     <h1>${overview ? esc(p.title) : '团队成员'}</h1>
-    <p class="intro">${esc(p.brief)}</p>
-    ${p.repo ? `<div class="repo-path">${icon('dev')} ${esc(p.repo)}</div>` : ''}
+    ${p.title === p.brief ? '' : `<p class="intro">${esc(p.brief)}</p>`}
+    ${window.OneiroiRepos.displayRepos(p)}
     ${
       overview
         ? `<div class="metrics">
       ${[
         ['team', '团队成员', p.members.length, 'team'],
         ['room', '评审中', waiting, 'room'],
-        ['tasks', '任务交付', complete + ' / ' + jobs.length, 'tasks'],
+        ['tasks', '任务交付', `${complete} / ${jobs.length}`, 'tasks'],
         ['book', '生效决策', effective.length, 'book']
       ]
         .map(
@@ -704,6 +803,7 @@ function organization(overview) {
     }
     <div class="spread"><h2>${overview ? '项目团队' : '成员与身份'}</h2>${btn('editTeam', '调整人员', 'outline', '', 'edit')}</div>
     ${p.summary ? `<p class="reason">${esc(p.summary)}</p>` : ''}
+    ${!overview || p.members.length > 6 ? `<div class="member-filter"><input type="search" id="memberSearch" placeholder="搜索职责、成员 ID 或事项…" aria-label="筛选成员"><small id="visibleCount">${p.members.length} 位成员</small></div>` : ''}
     <div class="employees">${members}</div>
     ${
       overview
@@ -720,6 +820,7 @@ function organization(overview) {
     <div><div class="spread"><h2>团队知识库</h2>${btn('view', '检索 →', 'text', 'book')}</div>${effective.map((t) => `<button class="org-row" data-a="topic" data-id="${t.id}">${icon('book')}<span>${esc(t.title)}</span><small>v${t.version}</small></button>`).join('') || '<p class="intro">决策通过后自动收录。</p>'}</div></div>`
         : ''
     }
+    ${p.references?.length ? `<details class="storage"><summary>组队时的代码摘录 · ${p.references.length}</summary><pre>${esc(p.references.join('\n\n'))}</pre></details>` : ''}
     <details class="storage"><summary>项目目录与上下文</summary><pre>${esc(db.directory)}/
 ├── project.json           项目目标、仓库、组队记录
 ├── board.sqlite3          讨论、任务、决策和历史
@@ -729,174 +830,111 @@ function organization(overview) {
         ├── context.md     私人交接笔记
         └── workspace/     个人交付目录</pre>
     <p>所有成员共享本项目的议题和已生效决策。个人目录与代码仓库分开，模型不会自动读笔记或修改代码。成员 ID 在项目内唯一。</p></details>
-    </div>`;
+    </div>`
 }
 function memberField(m = {}, edit = false) {
   return `<div class="member-form">
-  <div class="row"><input name="mid" aria-label="成员 ID" pattern="[a-z][a-z0-9_\\-]{0,30}" required placeholder="英文 ID" value="${esc(m.id)}" ${edit ? 'readonly' : ''}>
-  <input name="mname" aria-label="姓名" required maxlength="48" placeholder="姓名" value="${esc(m.name)}">
+  <div class="row"><input name="mid" aria-label="成员 ID" pattern="[a-z][a-z0-9_\\-]{0,30}" required placeholder="职责 ID，如 dev-api" value="${esc(m.id)}" ${edit ? 'readonly' : ''}>
   <input name="mrole" aria-label="岗位" required maxlength="64" placeholder="岗位" value="${esc(m.role)}">
   ${m.id === 'pm' ? '' : btn('removeMember', '<span aria-label="移除成员"></span>', '', '', 'close')}</div>
-  <textarea name="mscope" required maxlength="1600" rows="2" aria-label="职责" placeholder="负责什么，边界在哪里，向谁交付">${esc(m.scope)}</textarea></div>`;
+  <textarea name="mscope" required maxlength="1600" rows="2" aria-label="职责" placeholder="负责什么，边界在哪里，向谁交付">${esc(m.scope)}</textarea></div>`
 }
 function extractMembers(f) {
-  return f
-    .getAll('mid')
-    .map((id, i) => ({
-      id,
-      name: f.getAll('mname')[i],
-      role: f.getAll('mrole')[i],
-      scope: f.getAll('mscope')[i]
-    }));
-}
-function suggested() {
-  return [
-    { id: 'dev', name: '周宁', role: '开发工程师', scope: '提出实现方案，核对边界并交付可验证结果。' },
-    { id: 'qa', name: '许澄', role: '测试工程师', scope: '独立验证验收条件，提交可复现反例。' }
-  ];
+  return f.getAll('mid').map((id, i) => ({
+    id,
+    name: id,
+    role: f.getAll('mrole')[i],
+    scope: f.getAll('mscope')[i]
+  }))
 }
 function teamForm(members, edit = false) {
-  return `<div id="members">${members.map((m) => memberField(m, edit)).join('')}</div>${btn('addMember', '增加成员', 'text', '', 'plus')}`;
+  return `<div id="members">${members.map((m) => memberField(m, edit)).join('')}</div>${btn('addMember', '增加成员', 'text', '', 'plus')}`
 }
 async function switchProject(pid) {
-  ++requestSerial;
-  projectId = pid;
-  active = undefined;
-  view = 'org';
-  tab = 'chat';
-  snapshot = '';
-  db = undefined;
-  localStorage.setItem('oneiroi.project', pid);
-  $('#sidebar').classList.remove('shown');
-  $('#page').innerHTML = '<div class="empty">正在加载项目…</div>';
-  window.scrollTo(0, 0);
-  await refresh(true);
-}
-function setup(initial = {}) {
-  const options = Object.keys(db.modes).filter((k) => db.modes[k]);
-  let proposal = null;
-  modal(
-    '向 PM 介绍项目',
-    `${field('title', '项目名称', initial.title || '', 0, '例如，笔记应用离线搜索')}
-    ${field('brief', '目标、约束和验收标准', '', 3, '我要做什么？有哪些硬约束？哪些事情需要我来拍板？')}
-    <label for="repo">本机 Git 仓库（可选）</label><input id="repo" name="repo" value="${esc(initial.repo)}" placeholder="粘贴本地仓库根目录的绝对路径">
-    <label for="staffMode">组队方式</label><select name="mode" id="staffMode">${options.map((m) => `<option value="${m}">${m === 'codex' ? 'Codex' : 'Claude Code'} · 由 PM 决定阵容</option>`).join('')}<option value="manual">手动配置 · 不调用模型</option></select>
-    <div id="staffInfo"><p>PM 会收到名称、目标和最多 65 个受 Git 跟踪的目录名，使用一次本机模型额度。不会提交仓库路径、文件内容或未跟踪文件。你可以修改 PM 的提议。</p>
-    <label class="option"><input type="checkbox" name="auto" checked>PM 直接建队并发起启动议题</label></div>
-    <div id="staffPlan"></div>`,
-    '让 PM 组队',
-    async (data, f) => {
-      const planData = { title: data.title, brief: data.brief, repo: data.repo, actor: 'human' };
-      if (!proposal && data.mode !== 'manual') {
-        const form = $('#modalform');
-        const submit = $('#confirm');
-        submit.textContent = 'PM 正在规划…';
-        const info = $('#staffInfo');
-        info.innerHTML =
-          '<div class="notice">PM 正在根据目标划分职责，通常需要几分钟。关闭窗口会丢弃返回的建议。</div>';
-        form.querySelectorAll('input,textarea,select').forEach((e) => (e.disabled = true));
-        try {
-          const response = await api({ ...planData, action: 'staff', mode: data.mode });
-          if (!$('#dialog').open || form !== $('#modalform')) return false;
-          proposal = response.plan;
-        } catch (err) {
-          if (!$('#dialog').open || form !== $('#modalform')) return false;
-          form.querySelectorAll('input,textarea,select').forEach((e) => (e.disabled = false));
-          submit.textContent = '重试组队';
-          info.innerHTML = '<p>这次没有创建团队。可稍后重试或选择手动配置。</p>';
-          throw err;
-        }
-        form.querySelectorAll('input,textarea,select').forEach((e) => (e.disabled = false));
-        form
-          .querySelectorAll('[name=title],[name=brief],[name=repo]')
-          .forEach((e) => (e.readOnly = true));
-        $('#staffMode').disabled = true;
-        info.hidden = true;
-        $('#staffPlan').innerHTML =
-          `<p>${esc(proposal.summary)}</p>${field('kickoff', '启动议题', proposal.kickoff)}${teamForm(proposal.members)}`;
-        submit.disabled = false;
-        submit.textContent = '确认并建队';
-        if (!data.auto) return false;
-      }
-      const body =
-        proposal && data.auto
-          ? proposal
-          : {
-              members: extractMembers(f),
-              summary: proposal?.summary || '由项目负责人指定团队。',
-              kickoff: data.kickoff || data.brief
-            };
-      const response = await api({ ...planData, ...body, action: 'project_create' });
-      await switchProject(response.id);
-      toast('项目已建立，PM 已发起启动议题');
-    }
-  );
-  const change = () => {
-    const manual = $('#staffMode').value === 'manual';
-    $('#staffInfo').hidden = manual;
-    $('#staffPlan').innerHTML = manual
-      ? '<p>常驻 PM 会自动加入。请调整以下示例岗位。</p>' + teamForm(suggested())
-      : '';
-    $('#confirm').textContent = manual ? '创建项目' : '让 PM 组队';
-  };
-  $('#staffMode').onchange = change;
-  change();
+  window.OneiroiStaff.leaveIntake()
+  ++requestSerial
+  projectId = pid
+  active = undefined
+  view = 'org'
+  tab = 'chat'
+  snapshot = ''
+  db = undefined
+  localStorage.setItem('oneiroi.project', pid)
+  $('#sidebar').classList.remove('shown')
+  $('#page').innerHTML = '<div class="empty">正在加载项目…</div>'
+  window.scrollTo(0, 0)
+  await refresh(true)
 }
 function projectAction(action, id, el) {
-  if (action === 'createProject') return setup();
-  if (action === 'addMember') return $('#members').insertAdjacentHTML('beforeend', memberField());
-  if (action === 'removeMember') return el.closest('.member-form').remove();
-  if (action === 'editTeam')
+  if (action === 'createProject') {
+    return window.OneiroiStaff.setup()
+  }
+  if (action === 'addMember') {
+    return $('#members').insertAdjacentHTML('beforeend', memberField())
+  }
+  if (action === 'removeMember') {
+    return el.closest('.member-form').remove()
+  }
+  if (action === 'editTeam') {
     return modal(
       '调整团队成员',
       `<p>成员 ID 是持久身份。请先修订分工或完成交付，再调离相关成员。旧笔记与工作区将保留。</p>${teamForm(db.project.members, true)}`,
       '保存调整',
       async (_, f) => {
-        await api({ action: 'project_update', actor: 'human', members: extractMembers(f) });
-        toast('已更新成员与职责');
+        await api({ action: 'project_update', actor: 'human', members: extractMembers(f) })
+        toast('已更新成员与职责')
       }
-    );
+    )
+  }
   if (action === 'person') {
-    const m = db.project.members.find((x) => x.id === id);
-    const jobs = assigned(id);
+    const m = db.project.members.find((x) => x.id === id)
+    const jobs = assigned(id)
     const mail = db.topics
       .flatMap((t) => t.messages.filter((x) => x.to === id).map((m) => ({ ...m, title: t.title })))
-      .slice(-6);
+      .slice(-6)
     return modal(
-      esc(m.name) + ' · ' + esc(m.role),
+      `${esc(m.id)} · ${esc(m.role)}`,
       `<p>${esc(m.scope)}</p>
-      <div class="tags">${tag('sample', db.project.id + ' / ' + m.id)}${tag('', jobs.tasks.length + ' 项任务')}${tag('', jobs.reviews.length + ' 项待审')}</div>
+      <div class="tags">${tag('sample', `${db.project.id} / ${m.id}`)}${tag('', `${jobs.tasks.length} 项任务`)}${tag('', `${jobs.reviews.length} 项待审`)}</div>
       <label>当前事项</label>
-      ${[...new Set([...jobs.reviews, ...jobs.objections, ...jobs.tasks.map((x) => x.topic)])].map((t) => btn('topic', esc(t.title) + ' ↗', 'text', t.id)).join('') || '<p>暂无待办。</p>'}
+      ${[...new Set([...jobs.reviews, ...jobs.objections, ...jobs.tasks.map((x) => x.topic)])].map((t) => btn('topic', `${esc(t.title)} ↗`, 'text', t.id)).join('') || '<p>暂无待办。</p>'}
       <label>发给我的消息</label>${mail.map((x) => entry(x)).join('') || '<p>暂无定向消息。</p>'}
       <label>身份与交付目录</label><pre>${esc(db.directory)}/people/${esc(m.id)}/
 identity.json · context.md · workspace/</pre>
       ${btn('mcp', '连接此身份的 MCP', 'outline', id, 'plug')}`
-    );
+    )
   }
 }
 document.addEventListener('change', (e) => {
-  if (e.target.id === 'pick') switchProject(e.target.value);
-});
+  if (e.target.id === 'pick' && e.target.value) {
+    switchProject(e.target.value)
+  }
+})
 window.addEventListener('message', (e) => {
   if (
     location.pathname !== '/native' ||
     e.source !== parent ||
     parent === window ||
     e.data?.type !== 'oneiroi:project'
-  )
-    return;
+  ) {
+    return
+  }
   if (
     e.origin !== 'null' &&
     e.origin !== 'file://' &&
     !/^http:\/\/(localhost|127\.0\.0\.1):\d+$/.test(e.origin)
-  )
-    return;
-  if (typeof e.data.repo === 'string' && typeof e.data.title === 'string' && !$('#dialog').open)
-    setup(e.data);
-});
-window.oneiroiOpenRepo = function (path) {
-  if (typeof path === 'string' && db && !$('#dialog').open) {
-    setup({ repo: path, title: path.split('/').filter(Boolean).at(-1) || '' });
+  ) {
+    return
   }
-};
+  if (typeof e.data.repo === 'string' && typeof e.data.title === 'string' && !$('#dialog').open) {
+    window.OneiroiStaff.chooseRepo(e.data.repo, e.data.title)
+  }
+})
+window.oneiroiOpenRepo = function (path) {
+  if (typeof path === 'string' && window.OneiroiRepos.active()) {
+    return window.OneiroiRepos.addLocal(path)
+  }
+  if (typeof path === 'string' && db && !$('#dialog').open) {
+    window.OneiroiStaff.chooseRepo(path)
+  }
+}

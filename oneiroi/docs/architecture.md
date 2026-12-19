@@ -17,6 +17,15 @@ flowchart TB
   Server --> Registry["项目注册表与身份映射"]
   Registry --> A["项目 A 的 SQLite 与个人目录"]
   Registry --> B["项目 B 的 SQLite 与个人目录"]
+  Server --> Intake["组队对话 · 即时回执与恢复"]
+  Intake --> CLI
+  Intake --> Registry
+  Server --> Sources["多仓库关联与权限核对"]
+  Sources --> Local["本机工作树"]
+  Sources --> Remote["HTTPS 或 SSH 独立副本"]
+  Local --> Search["用户选取摘录或授权 MCP 只读检索"]
+  Remote --> Search
+  Search --> Intake
   Server --> Meetings["PM 规划与会议调度"]
   Meetings --> CLI["Codex 或 Claude Code<br/>临时目录、按次调用"]
   CLI --> Check["版本、会议编号、状态检查"]
@@ -25,18 +34,20 @@ flowchart TB
 
 ## 谁保留什么
 
-| 对象 | 持久化位置 | 用途 |
-| --- | --- | --- |
-| 项目 | `project.json` | 目标、本机仓库位置、人员、职责、组队理由 |
-| 身份 | `people/<id>/identity.json` | 当前成员的名称、专业岗位和交付边界 |
-| 交接 | `people/<id>/context.md` | 操作者或外部 Agent 可编辑的个人笔记，不自动进入模型上下文 |
-| 资料 | `people/<id>/workspace/` | 存放该成员的工作材料，自行管理文件 |
-| 会议、任务、知识 | `board.sqlite3` | 议题、定向消息、独立意见、纪要、决策、任务与版本历史 |
-| 代码 | 原本的仓库或工作树 | 仍由桌面端或编码 Agent 管理。成员资料目录不替代 Git 工作树 |
+| 对象             | 持久化位置                  | 用途                                                             |
+| ---------------- | --------------------------- | ---------------------------------------------------------------- |
+| 项目             | `project.json`              | 目标、多仓库列表、检索授权、成员职责、组队理由与已选择的代码摘录 |
+| 身份             | `people/<id>/identity.json` | 项目 ID、职责 ID、专业岗位和交付边界                             |
+| 交接             | `people/<id>/context.md`    | 操作者或外部 Agent 可编辑的个人笔记，不自动进入模型上下文        |
+| 资料             | `people/<id>/workspace/`    | 存放该成员的工作材料，自行管理文件                               |
+| 会议、任务、知识 | `board.sqlite3`             | 议题、定向消息、独立意见、纪要、决策、任务与版本历史             |
+| 代码             | 原本的仓库或工作树          | 仍由桌面端或编码 Agent 管理。成员资料目录不替代 Git 工作树       |
 
 ```text
 ~/.local/share/oneiroi/
-├── token
+├── token                    # 工作台操作者凭据
+├── intakes/<对话 ID>.json    # 提问、回复、阶段和组队方案
+├── repositories/<导入 ID>/   # 不同远程仓库的独立浅克隆
 ├── roles.json               # 可选，演示项目初建时追加岗位
 └── projects/
     ├── demo/
@@ -46,33 +57,65 @@ flowchart TB
         └── people/
             ├── pm/
             │   ├── identity.json
+            │   ├── mcp.token
             │   ├── context.md
             │   └── workspace/
             └── qa/
                 ├── identity.json
+                ├── mcp.token
                 ├── context.md
                 └── workspace/
 ```
 
-运行中的名册由项目配置提供。主服务用 ContextVar 隔离每次请求的项目，在启动会议线程和并行评审时显式复制上下文。身份文件用于交接，改组请通过界面完成。被移除成员的目录保留，重新使用同一个 ID 会沿用旧资料。给新员工分配新的 ID。
+运行中的名册由项目配置提供。主服务用 ContextVar 隔离每次请求的项目，在启动会议线程和并行评审时显式复制上下文。身份文件用于交接，改组请通过界面完成。被移除成员的目录和 ID 会保留。为新成员分配新的职责 ID，避免继承前一位成员的历史与凭据。
 
 ## 一次真实调用读什么
 
-- **PM 组队**读取项目名称、说明和可选的 Git 受跟踪目录摘要。只取前两层、至多 65 个目录名。目录名也可能敏感，选择仓库前要核对。
-- **独立评审**读目标、方案、职责、任务、当前版本最近十条普通讨论及明确引用的生效决策。不会把同轮其他人的投票作为首轮输入。
+- **PM 组队**读取项目名称、说明、问答、仓库名、摘要和用户主动选择的代码摘录。每仓库只列前两层、至多 65 个受跟踪的目录名。仓库名和目录也可能敏感，选择前请核对。授权链接和验证码不会进入模型上下文。
+- **多仓库检索**按项目核对 MCP 成员凭据。开关默认关闭，外部工具不得指定未关联路径。参见[范围和操作示例](repositories.md)。
+- **独立评审**读本人的项目身份、目录概览、所选代码快照、目标、方案、职责、任务、当前版本最近十条普通讨论及明确引用的生效决策。不会把同轮其他人的投票作为首轮输入。
 - **交叉评审**加入同一轮的各领域意见，要求指出依据和未解决的问题。PM 纪要保留分歧。
 - **外部 MCP 成员**可查 `my_tasks`、`knowledge_search`、`discussion_read`、`decision_history`。默认搜索排除草稿，显式开启 `include_drafts` 才能查未核实材料。普通聊天是共享记录，定向收件不等于私聊。
 - **交付**要求当前决策仍生效。任务关联的版本失效，迟到的模型结果和旧证据不能改变新决策。人工代录属于本机操作者权限。
 
+## 组队中断时如何恢复
+
+```mermaid
+stateDiagram-v2
+    state "规划中" as Planning
+    state "等待回答" as Question
+    state "等待确认" as Preview
+    state "创建中" as Creating
+    state "已停止" as Stopped
+    state "未完成" as Incomplete
+    state "已建立" as Ready
+    [*] --> Planning: 保存输入后立即回执
+    Planning --> Question: 取舍影响分工
+    Question --> Planning: 负责人回复或委托
+    Planning --> Preview: 先审名单
+    Preview --> Creating: 调整并确认
+    Planning --> Creating: 自动建队
+    Planning --> Stopped: 用户取消
+    Planning --> Incomplete: 断网或格式错误
+    Stopped --> Planning: 重试
+    Incomplete --> Planning: 重试
+    Incomplete --> Preview: 手动分工
+    Creating --> Ready: 身份与启动议题一起提交
+```
+
+每次调用持有独立编号。用户取消时，旧编号的回复无法覆盖新一轮结果。项目目录先在临时位置创建，身份文件和启动议题都写好以后再整体移入项目目录。服务重启会检查项目是否已经存在，避免重复建队。未完成的模型调用需要用户主动重试，避免重复消耗额度。每次调用使用独立临时目录。长期身份和协作记录由工作台保存，不依赖常驻模型进程。
+
 ## 从哪里改代码
 
-| 目标 | 源码 |
-| --- | --- |
+| 目标                      | 源码                                                                                                                     |
+| ------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
 | Orca 桌面主进程与渲染入口 | [服务生命周期](../../src/main/startup/oneiroi-service.ts) · [团队面板](../../src/renderer/src/app-shell/OneiroiTeam.tsx) |
-| 精简原生 App | [Mac 客户端](../macos/main.swift) |
-| 项目、身份与数据目录 | [projects.py](../projects.py) · [roster.py](../roster.py) |
-| 并发和状态机 | [board.py](../board.py) · [meeting.py](../meeting.py) |
-| 调用模型与 MCP | [agents.py](../agents.py) · [team_mcp.py](../team_mcp.py) |
-| 界面、管理图解 | [ui.js](../web/ui.js) · [guide.html](../web/guide.html) |
+| 精简原生 App              | [Mac 客户端](../macos/main.swift)                                                                                        |
+| 项目、身份与数据目录      | [projects.py](../projects.py) · [roster.py](../roster.py)                                                                |
+| 组队对话与模型状态        | [staffing.py](../staffing.py) · [pm_cli.py](../pm_cli.py)                                                                |
+| 仓库导入与检索            | [remote_git.py](../remote_git.py) · [code_search.py](../code_search.py)                                                  |
+| 并发和状态机              | [board.py](../board.py) · [meeting.py](../meeting.py)                                                                    |
+| 调用模型与 MCP            | [agents.py](../agents.py) · [team_mcp.py](../team_mcp.py)                                                                |
+| 界面、管理图解            | [ui.js](../web/ui.js) · [guide.html](../web/guide.html)                                                                  |
 
 当前数据模型面向单机小团队。每次写入使用 SQLite 事务更新整个项目文档。长历史需要分页或拆表。当前没有多用户权限系统、分布式队列或自动影响分析。备份前先停止服务，再复制整个项目目录。

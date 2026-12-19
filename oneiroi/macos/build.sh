@@ -21,6 +21,7 @@ bundle="$temp/Oneiroi.app"
 resources="$bundle/Contents/Resources"
 mkdir -p "$bundle/Contents/MacOS" "$resources/oneiroi/web"
 cp Info.plist "$bundle/Contents/"
+cp "$src/LICENSE" "$resources/oneiroi/LICENSE"
 plutil -lint "$bundle/Contents/Info.plist"
 swiftc -O -target "$(uname -m)-apple-macosx13.0" -module-cache-path "$temp/modules" \
   -module-name Oneiroi main.swift -o "$bundle/Contents/MacOS/Oneiroi"
@@ -28,6 +29,12 @@ for file in "$src"/*.py; do
   [[ "${file##*/}" == test_* || -L "$file" ]] || cp "$file" "$resources/oneiroi/"
 done
 rsync -r --exclude '.*' --exclude '__pycache__' --exclude '*.pyc' "$src/web/" "$resources/oneiroi/web/"
+if [[ -n "${ONEIROI_GH_DIR:-}" ]]; then
+  mkdir -p "$resources/oneiroi/vendor/gh"
+  cp "$ONEIROI_GH_DIR/bin/gh" "$ONEIROI_GH_DIR/LICENSE" "$resources/oneiroi/vendor/gh/"
+  codesign --verify --strict "$resources/oneiroi/vendor/gh/gh" ||
+    codesign --force --sign - --timestamp=none "$resources/oneiroi/vendor/gh/gh"
+fi
 if [[ -f Oneiroi.icns ]]; then
   cp Oneiroi.icns "$resources/"
 else

@@ -22,6 +22,11 @@ def context(topics, t, peers=False):
     project = ACTIVE.get()
     if project:
         info.update(项目=project["title"], 背景=project["brief"], 职责=project["members"])
+        if project.get("repositories"):
+            from projects import share_overview
+            info["项目仓库"] = share_overview(project["repositories"])
+        if project.get("references"):
+            info["组队时由用户选取的代码快照（可能已变更）"] = project["references"]
     if peers:
         info.update(各领域意见=t["reviews"], 要求="回应他人的依据，保留尚未解决的异议，勿默认达成共识。")
     return json.dumps(info, ensure_ascii=False)

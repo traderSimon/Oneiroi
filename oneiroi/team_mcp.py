@@ -6,11 +6,11 @@ import os
 import re
 import sys
 from pathlib import Path
-from roster import ROLES, select_project
+from roster import HOME, ROLES, select_project
 
 
 DEFAULT_URL = "http://127.0.0.1:19827"
-INFO = {"name": "oneiroi", "version": "1.0.0"}
+INFO = {"name": "oneiroi", "version": "1.1.0"}
 MODERN = "2026-07-28"
 LEGACY = "2025-11-25"
 PREFIX = "io.modelcontextprotocol/"
@@ -43,6 +43,7 @@ class Workbench:
         self.project = project
         self.role = role
         self._token = token
+        self.scoped = False
         self.refresh_roster()
 
     def refresh_roster(self):
@@ -56,15 +57,30 @@ class Workbench:
             if selected:
                 member = next(m for m in selected["members"] if m["id"] == self.role)
                 self.member = pick(member, "id", "name", "role", "scope")
+                if member.get("agentId"):
+                    self.member["agentId"] = member["agentId"]
+                    self.scoped = True
+                    self._token = (HOME / "projects" / self.project / "people" / self.role / "mcp.token").read_text().strip()
         except (ValueError, OSError, TypeError, KeyError) as exc:
             raise TeamError("无法读取项目成员，请确认项目 ID 和工作台目录。") from exc
         self.writes = write_specs(self.roster)
         self.tools = tool_map(self.role, self.writes)
+        if selected and selected.get("allowCodeSearch") and self.scoped:
+            names = [r["name"] for r in selected.get("repositories", [])]
+            self.member["repositories"] = names
+            self.tools["code_search"] = {
+                "name": "code_search", "description": "在本团队已授权仓库中按字面量搜索文件名和源码，返回仓库、路径、行号与摘录。只读。",
+                "inputSchema": fields({"query": string("关键词", 120),
+                                       "repository": string("限定单个仓库，省略则跨仓检索", 128, values=names)},
+                                      optional=("repository",)),
+                "annotations": {"readOnlyHint":True, "idempotentHint":True}}
 
     def _request(self, payload=None):
         conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
         headers = {"Authorization": "Bearer " + self._token, "Accept": "application/json",
                    "X-Oneiroi-Project": self.project}
+        if self.scoped:
+            headers["X-Oneiroi-Actor"] = self.role
         try:
             if payload is None:
                 conn.request("GET", "/api/state", headers=headers)
@@ -358,6 +374,8 @@ def invoke(team, name, args):
     if not spec:
         raise TeamError("当前岗位没有这个工具。")
     validate(args, spec["inputSchema"])
+    if name == "code_search":
+        return team._request({"action":"project_code_search", "actor":team.role, **args})
     if name in team.writes:
         if name == "decision_publish":
             check_publication(team, args)
@@ -421,8 +439,7 @@ def respond(team, request):
         result = {"protocolVersion": requested if requested in supported else LEGACY,
                   "serverInfo": INFO, "capabilities": {"tools": {}}}
     elif method == "server/discover":
-        result = {"supportedVersions": [MODERN, LEGACY], "capabilities": {"tools": {}},
-                  "_meta": {PREFIX + "serverInfo": INFO}}
+        result = {"supportedVersions": [MODERN, LEGACY], "capabilities": {"tools": {}}}
     elif method == "ping":
         result = {}
     elif method == "tools/list":
@@ -444,6 +461,10 @@ def respond(team, request):
         return rpc_error(rid, -32601, "Method not found")
     if modern:
         result["resultType"] = "complete"
+        result["_meta"] = {PREFIX + "serverInfo": INFO}
+        if method in ("server/discover", "tools/list"):
+            # Capabilities are project- and role-specific and can change during a session.
+            result.update(ttlMs=0, cacheScope="private")
     return {"jsonrpc": "2.0", "id": rid, "result": result}
 
 
@@ -453,7 +474,10 @@ def main():
     parser.add_argument("--role", required=True)
     args = parser.parse_args()
     try:
-        team = Workbench(args.role, os.environ.get("ONEIROI_URL", DEFAULT_URL), read_token(), args.project)
+        selected = select_project(args.project)
+        scoped = selected and any(m.get("agentId") for m in selected["members"])
+        token = "member" if scoped else read_token()
+        team = Workbench(args.role, os.environ.get("ONEIROI_URL", DEFAULT_URL), token, args.project)
     except (TeamError, ValueError) as exc:
         parser.error(str(exc))
     except OSError:

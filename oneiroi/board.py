@@ -96,7 +96,7 @@ def apply(topics, data):
     actor = role(data.get("actor"), ("human",))
     if op == "open":
         check(actor in ("pm", "human"), "只有 PM 或用户能新建议题")
-        goal = required(data, "goal")
+        goal = required(data, "goal", 10000)
         deps = data.get("depends", [])
         check(isinstance(deps, list), "决策引用应为列表")
         for key in deps:

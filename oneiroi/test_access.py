@@ -1,0 +1,153 @@
+"""Team isolation, Git import boundaries and opt-in cross-repository search."""
+
+import http.client
+import json
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+from threading import Thread
+import unittest
+from unittest.mock import patch
+
+import app
+from code_search import across
+from roster import ACTIVE
+from projects import inspect_repositories
+from remote_git import parse_remote
+import team_mcp
+
+
+def repository(base, name, body):
+    root = base / name
+    root.mkdir()
+    (root / "feature.py").write_text(body, encoding="utf-8")
+    (root / "untracked.py").write_text("sharedFlag = 100", encoding="utf-8")
+    (root / "private_key.py").write_text("sharedFlag = 200", encoding="utf-8")
+    subprocess.run(["git", "init", "-q", str(root)], check=True)
+    subprocess.run(["git", "-C", str(root), "add", "feature.py", "private_key.py"], check=True)
+    return str(root)
+
+
+class Guardrails(unittest.TestCase):
+    def test_remote_parser_rejects_local_transports_and_embedded_credentials(self):
+        self.assertEqual(
+            parse_remote("git@github.com:example/ui.git")["url"], "ssh://git@github.com/example/ui.git"
+        )
+        self.assertEqual(parse_remote("ssh://git@example.org:2222/group/api.git")["name"], "api")
+        self.assertEqual(parse_remote("https://example.org/g/ui.git")["page"], "https://example.org/g/ui")
+        for url in (
+            "file:///tmp/a",
+            "ext::echo text",
+            "git@-example.org:team/api.git",
+            "https://user:pw@github.com/abc/def",
+            "https://github.com/abc/def?token=x",
+            "https://git.host/../repo",
+            "ssh://git@host/a/%2E%2E",
+            "git@host:foo/bar\nb",
+        ):
+            with self.subTest(url=url), self.assertRaises(ValueError):
+                parse_remote(url)
+
+    @unittest.skipIf(os.name == "nt", "Unix links")
+    def test_worktree_link_replacement_cannot_read_untracked_or_outside_files(self):
+        with tempfile.TemporaryDirectory() as folder:
+            base = Path(folder)
+            src = Path(repository(base, "code", "sharedFlag = 1"))
+            outside = base / "not-project.py"
+            outside.write_text("sharedFlag = 2")
+            (src / "feature.py").unlink()
+            (src / "feature.py").symlink_to(outside)
+            repos = inspect_repositories([str(src)])
+            self.assertEqual(across(repos, {"query": "sharedFlag"})["matches"], [])
+
+    def setUp(self):
+        self.addCleanup(ACTIVE.reset, ACTIVE.set(None))
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.home = Path(temp.name).resolve()
+
+    def service(self):
+        self.server = app.create_server(self.home, 0)
+        self.addCleanup(self.server.server_close)
+        self.addCleanup(self.server.shutdown)
+        Thread(target=self.server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True).start()
+        self.registry = self.server.projects
+        self.api = f"http://127.0.0.1:{self.server.server_port}"
+        self.people = [
+            dict(id="dev", name="dev", role="开发", scope="代码实现"),
+            dict(id="qa", name="qa", role="测试", scope="验收"),
+        ]
+
+    def make(self, title, repos=None, enabled=False):
+        return self.registry.create(
+            dict(title=title, brief=title, members=self.people, repos=repos or [], allowCodeSearch=enabled)
+        )
+
+    def request(self, pid, role, token, data=None):
+        client = http.client.HTTPConnection("127.0.0.1", self.server.server_port, timeout=3)
+        headers = {
+            "Authorization": "Bearer " + token,
+            "X-Oneiroi-Project": pid,
+            "X-Oneiroi-Actor": role,
+            "Content-Type": "application/json",
+        }
+        try:
+            client.request(
+                "POST" if data else "GET",
+                "/api/action" if data else "/api/state",
+                body=json.dumps(data) if data else None,
+                headers=headers,
+            )
+            response = client.getresponse()
+            return response.status, json.loads(response.read())
+        finally:
+            client.close()
+
+    def test_same_role_in_two_teams_is_distinct_and_cannot_impersonate_or_return(self):
+        self.service()
+        one, two = self.make("甲"), self.make("乙")
+        a, b = one["id"], two["id"]
+        self.assertEqual(one["members"][0]["agentId"], a + "/pm")
+        self.assertEqual(two["members"][0]["agentId"], b + "/pm")
+        token = (self.registry.root / a / "people/dev/mcp.token").read_text()
+        self.assertEqual(self.request(a, "dev", token), (200, {"topics": []}))
+        self.assertEqual(self.request(b, "dev", token)[0], 403)
+        self.assertEqual(self.request(a, "pm", token)[0], 403)
+        self.assertEqual(self.request(a, "dev", token, {"actor": "qa", "action": "review"})[0], 403)
+        self.assertEqual(self.request(a, "dev", token, {"actor": "human", "action": "import_git"})[0], 403)
+        self.registry.update(a, self.people[1:])
+        self.assertEqual(self.request(a, "dev", token)[0], 403)
+        with self.assertRaisesRegex(ValueError, "已离队"):
+            self.registry.update(a, self.people)
+
+    def test_mcp_search_only_observes_authorized_team_roots_and_stops_on_revocation(self):
+        self.service()
+        paths = [
+            repository(self.home, "api", "sharedFlag = 1"),
+            repository(self.home, "ui", "sharedFlag = 2"),
+        ]
+        private = repository(self.home, "other", "sharedFlag = 3")
+        first = self.make("甲", paths, True)
+        self.make("乙", [private], False)
+        pid = first["id"]
+        with (
+            patch.object(team_mcp, "HOME", self.home),
+            patch.object(team_mcp, "select_project", self.registry.load),
+        ):
+            agent = team_mcp.Workbench("dev", self.api, "member", pid)
+            hits = team_mcp.invoke(agent, "code_search", dict(query="sharedFlag"))
+            self.assertEqual(
+                [(h["repository"], h["line"]) for h in hits["matches"]], [("api", 1), ("ui", 1)]
+            )
+            self.assertNotIn("other", str(hits))
+            self.assertNotIn(str(self.home), str(hits))
+            attack = dict(actor="dev", action="project_code_search", query="sharedFlag", repos=[private])
+            self.assertEqual(len(agent._request(attack)["matches"]), 2)
+            with self.assertRaises(team_mcp.TeamError):
+                team_mcp.invoke(agent, "code_search", {"query": "sharedFlag", "repository": "other"})
+            self.registry.repositories(pid, {"repos": paths, "previous": paths, "allowCodeSearch": False})
+            with self.assertRaises(team_mcp.TeamError):
+                team_mcp.invoke(agent, "code_search", {"query": "sharedFlag"})
+            agent.refresh_roster()
+            self.assertNotIn("code_search", agent.tools)

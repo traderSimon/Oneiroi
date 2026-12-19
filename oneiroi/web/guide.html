@@ -10,8 +10,8 @@
       }
       body {
         margin: 0;
-        background: #f5f7fa;
-        color: #1b263d;
+        background: #fafaf8;
+        color: #282822;
         font:
           15px/1.8 -apple-system,
           BlinkMacSystemFont,
@@ -24,14 +24,14 @@
         margin: auto;
       }
       header {
-        border-bottom: 1px solid #d6dfea;
+        border-bottom: 1px solid #e5e4de;
         padding-bottom: 26px;
       }
       .brand {
         display: flex;
         align-items: center;
         gap: 10px;
-        color: #3051c5;
+        color: #934c31;
         letter-spacing: 1px;
         font-size: 14px;
         font-weight: 650;
@@ -42,7 +42,7 @@
         border: 5px solid;
         border-radius: 50%;
         transform: rotate(-20deg);
-        border-right-color: #88bafb;
+        border-right-color: #dea285;
       }
       h1,
       h2,
@@ -198,7 +198,7 @@
         display: block;
         aspect-ratio: 1;
         border-radius: 50%;
-        background: #e3e9f2;
+        background: #ebe9e3;
       }
       .dots .a {
         background: #3356d8;
@@ -255,7 +255,7 @@
       }
       footer {
         margin-top: 42px;
-        border-top: 1px solid #d6dfea;
+        border-top: 1px solid #e5e4de;
         padding-top: 14px;
         color: #72809b;
         font-size: 13px;
@@ -345,9 +345,26 @@
         <div class="k">01　/　组队</div>
         <h2>先交代目标，由 PM 划分职责</h2>
         <p>
-          项目负责人提供目标、约束、验收条件和可选的仓库。让 PM
-          建队时，它根据这些信息提出人员、职责与启动议题。你可以让它直接建队，也可以逐一修改。
+          在「新建团队」写下目标和验收条件。PM 会解释分工依据，也可以先请你确认关键取舍。
+          关闭「自动建队」就能先审名单。成员按职责命名，各团队的 pm 和 dev
+          有独立的身份、工作区和凭据。
         </p>
+        <details>
+          <summary>代码分散在多个仓库怎么办？</summary>
+          <p>
+            「添加仓库」每行可以填一个本地 Git 目录、HTTPS 或 SSH
+            地址。各仓库分别拉取，有权访问的账号可用 GitHub
+            设备授权，确认后自动继续。账号没有该仓库的读取权限时，仍需管理员开通。
+          </p>
+          <p>
+            先用「跨仓检索」查看支付和履约两端的调用。你选中的代码摘录会随项目说明交给 PM
+            和后续会议。团队 MCP 检索默认关闭，可以在「管理仓库」开启，成员就能用 code_search
+            核对当前文件。
+          </p>
+          <p>
+            出现连接问题时展开「组队过程」，查看实际进度、已用时间和重连记录。可以停止、保留输入重试，或改为手动分工。
+          </p>
+        </details>
         <figure>
           <div class="flex">
             <div class="box">
@@ -356,24 +373,24 @@
             </div>
             <span class="arrow">→</span>
             <div class="box blue">
-              <h3>知微 · PM</h3>
+              <h3>pm · 产品负责人</h3>
               <p>明确成功标准、拆分任务、收集异议、记录复核条件。</p>
             </div>
           </div>
           <div class="down">按受影响的领域邀请成员</div>
           <div class="flex">
             <div class="box">
-              <h3>周宁 · 开发</h3>
+              <h3>dev · 开发</h3>
               <p>入口缓存能否解决问题？估算改动量。</p>
             </div>
             <span class="arrow">↔</span>
             <div class="box ochre">
-              <h3>许澄 · 测试</h3>
+              <h3>qa · 测试</h3>
               <p>第二天补发会怎样？构造并发与超时用例。</p>
             </div>
             <span class="arrow">↔</span>
             <div class="box">
-              <h3>林序 · 架构</h3>
+              <h3>arch · 架构</h3>
               <p>一次发货应由支付入口还是履约写入保证？</p>
             </div>
           </div>
@@ -383,8 +400,8 @@
             <p>任何专业成员都能提出异议，PM 不能给自己的提案投票。</p>
           </div>
           <figcaption>
-            成员之间的定向消息在项目内公开。定向表示需要谁关注，其他人仍能查阅。外部 Bot 要主动查询 MCP
-            收件和任务。
+            成员之间的定向消息在项目内公开。定向表示需要谁关注，其他人仍能查阅。外部 Bot 要主动查询
+            MCP 收件和任务。
           </figcaption>
         </figure>
       </section>
@@ -445,8 +462,8 @@
           <div class="dots" aria-label="6 个相关身份，27 个不涉及的身份">
             <i class="a"></i><i class="a"></i><i class="a"></i><i class="a"></i><i class="b"></i
             ><i class="c"></i><i></i><i></i><i></i><i></i><i></i> <i></i><i></i><i></i><i></i><i></i
-            ><i></i><i></i><i></i><i></i><i></i><i></i> <i></i><i></i><i></i><i></i><i></i><i></i><i></i
-            ><i></i><i></i><i></i><i></i>
+            ><i></i><i></i><i></i><i></i><i></i><i></i> <i></i><i></i><i></i><i></i><i></i><i></i
+            ><i></i><i></i><i></i><i></i><i></i>
           </div>
           <div class="legend">
             <span class="a">PM 与三位必审人</span><span class="b">执行人</span
@@ -546,6 +563,8 @@
           <pre>
 ~/.local/share/oneiroi/
 ├── token
+├── intakes/        组队问答和进度
+├── repositories/   远程仓库的本机副本
 └── projects/
     └── p-0123456789/
         ├── project.json
@@ -554,11 +573,11 @@
             ├── pm/
             └── fulfillment/
                 ├── identity.json
+                ├── mcp.token
                 ├── context.md
-                └── workspace/</pre
-          >
+                └── workspace/</pre>
           <p>
-            代码仓库保留在原位置。成员的 workspace
+            本机仓库保留在原位置。成员的 workspace
             是交付资料目录，代码工作树由桌面端单独管理。个人笔记不会自动注入模型。所有岗位均属于一个可信的本机操作者。
           </p>
         </details>

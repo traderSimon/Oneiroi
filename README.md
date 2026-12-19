@@ -2,13 +2,30 @@
 
 **一个人管理一支 Agent 团队。** 先把目标、仓库和验收条件交给 PM，让它提出需要哪些人。成员直接交换证据，受影响的领域独立评审。你可以调整阵容、检查分歧，或叫停不再成立的决策。
 
+由 [@traderSimon](https://github.com/traderSimon) 发起并维护。Oneiroi 在 [Orca](https://github.com/stablyai/orca) 的代码基础上开发，保留上游提交历史，在自己的仓库中独立发布。
+
 [组织运行图解](oneiroi/docs/organization.md) · [25 个组织场景](oneiroi/docs/scenarios.md) · [架构和目录](oneiroi/docs/architecture.md) · [上游 Orca 说明](README.upstream.md)
 
-![Oneiroi 组织总览，展示每个成员的职责、评审与任务](oneiroi/docs/overview.png)
+![Oneiroi 的 PM 组队对话](oneiroi/docs/start.png)
+
+**[试用多仓库项目](oneiroi/docs/repositories.md)** · [PM 提问示例](oneiroi/docs/question.png) · [团队总览](oneiroi/docs/overview.png)
+
+## 项目来源与致谢
+
+感谢 **[Orca 团队和所有贡献者](https://github.com/stablyai/orca/graphs/contributors)** 开源桌面工作区、终端、Git 工作树和 Agent 运行环境。感谢 Lovecast Inc. 以 MIT 许可开放这些代码。
+
+Oneiroi 从 [Orca 的这次提交](https://github.com/stablyai/orca/commit/3e93a580ec8d10c747956718ca78942fe4e7f61d) 分叉。[首批改动](https://github.com/traderSimon/Oneiroi/commit/c197bb802c58771260f26cad85907f32019e6287) 增加了 PM 组队、长期身份、领域评审、决策复核、团队知识库、MCP 工具和 Mac 试用客户端。
+
+| 位置                                         | 与 Oneiroi 的关系                                                                                |
+| -------------------------------------------- | ------------------------------------------------------------------------------------------------ |
+| 项目根目录的 `src/` 和 `config/`             | 继承上游的桌面端，并在主进程、标题栏、服务生命周期和打包配置中接入团队功能。                     |
+| [`oneiroi/`](oneiroi/app.py)                 | 本项目新增的团队服务、交互界面、MCP 适配器与组织文档。它是同一仓库内的一个模块。                 |
+| [`oneiroi/macos/`](oneiroi/macos/main.swift) | 用 Swift 编写的精简客户端。它与 Electron 版共享团队服务，可以单独构建。                          |
+| [`oneiroi/orca/`](oneiroi/orca/README.md)    | 供其他 Orca 实例使用的可选连接器。面板改编自上游示例，保留[原许可](oneiroi/orca/panel/LICENSE)。 |
 
 ## 先跑一次
 
-需要 Python 3.10 或以上。团队服务只用标准库。本地示例不需要模型账号。
+需要 Python 3.10 或以上。关联仓库需要 Git。团队服务只用标准库。本地示例不需要模型账号。
 
 ```sh
 git clone --depth=1 --filter=blob:none --sparse https://github.com/traderSimon/Oneiroi.git
@@ -28,6 +45,8 @@ bash oneiroi/macos/build.sh
 open ../Oneiroi.app
 ```
 
+默认构建优先查找本机已安装的 `gh`。如需在应用内打包 GitHub 官方 CLI，请先从[官方发布页](https://github.com/cli/cli/releases)下载并核对目标架构的压缩包，再用 `ONEIROI_GH_DIR=/解压后的目录 bash oneiroi/macos/build.sh` 构建。该目录应包含 `bin/gh` 和 `LICENSE`。
+
 客户端用 Swift、AppKit 和 WKWebView 实现，内置相同的团队服务和图解。使用本地 ad hoc 签名，没有 Apple 公证。它适合试用组队、会议、知识和任务，完整的代码编辑、终端与工作树功能留在 Electron 桌面端。
 
 ### 基于 Orca 主程序的改造
@@ -38,21 +57,21 @@ open ../Oneiroi.app
 
 ## 创建真实项目
 
-1. 在「组织总览」点 **让 PM 组队**。输入项目目标、约束和验收条件。可以选择已有本地 Git 仓库。
-2. 使用已登录的 Codex 或 Claude Code CLI。默认允许 PM 直接建队并发起启动议题。取消勾选即可先编辑人选、职能和启动议题。选择手动组队可离线使用。
+1. 点「新建团队」，交代项目目标、约束和验收条件。在「添加仓库」一次粘贴多个 HTTPS、SSH 地址或本地 Git 路径。保存后可跨仓检索、引用代码。已有项目可从团队总览管理仓库。
+2. 选择本机已登录的 Codex 或 Claude Code。PM 会说明关键取舍，必要时先提问。你可以直接回复，或选择「交给 PM 决定」。关闭「自动建队」能先查看提案和调整成员。等待期间可切换页面、查看进度或停止。遇到网络问题可保留需求重试，也可以离线手动分工。
 3. 在「会议室」选择 **召开会议**。PM 可拆任务并选择一至三名专业评审。先各自评估，有异议时再交叉回应一轮。收齐反馈、无人要求修改且至少有一人同意，才允许用户或 PM 通过工具发布。
 4. 在「PM 跟进」处理阻塞。生效决策进入知识库，交付证据与模型会议纪要自动保存为草稿。决策失效时沿明确引用关系暂停下游，重新评审后逐项恢复。
-5. 点成员卡查看身份、当前任务及 MCP 配置。每个外部 Bot 用自己的项目与成员 ID。接入[其他 Orca 实例](oneiroi/orca/README.md)时另有插件可用。
+5. 点成员行查看身份、当前任务及 MCP 配置。`pm`、`dev-web`、`dev-api`、`qa` 等成员按职责命名，每个项目单独组队。每个外部 Bot 用自己的项目与成员 ID。接入[其他 Orca 实例](oneiroi/orca/README.md)时另有插件可用。
 
 ![同一份提案下的定向提问与异议](oneiroi/docs/meeting.png)
 
 ## 数据和能力边界
 
 - 身份和任务存放在 `~/.local/share/oneiroi/projects/<项目 ID>/`。可设置 `ONEIROI_HOME` 指向其他目录。用全新目录启动 `python3 oneiroi/app.py --empty` 可跳过演示议题。
-- 适用于单个可信本机操作者。仅监听回环地址，MCP 角色是协作约定，同一系统用户能读取本地数据。不要将端口转发到公网。
-- 主动调用模型会使用已登录 CLI 的额度。PM 组队发送名称、说明和可选的受跟踪目录摘要。讨论会发送本项目目标、成员职责、提案、相关消息和已选决策。输入材料请先移除敏感内容。
+- 适用于单个可信本机操作者。仅监听回环地址。新建团队为每个成员分配独立 MCP 凭据，本机服务核对项目和成员。相同操作系统账号仍能读取本地数据。不要将端口转发到公网。
+- 主动调用模型会使用已登录 CLI 的额度。PM 组队发送名称、说明、问答、仓库名和受跟踪目录概览，以及你选择的代码摘录。讨论还会发送本项目目标、成员职责、提案、相关消息和已选决策。外部 MCP 成员的代码检索默认关闭。输入材料请先移除敏感内容。
 - 模型按次启动，会议只做分析和记录。登记任务不会自动编码、部署、撤销生产变更或唤醒休眠 Bot。接入了 MCP 的实际编码 Agent 可主动读取任务和回填证据。
-- 项目关联和 PM 组队不会在源仓库里写入文件。真实仓库依赖仍需领域成员主动报告，系统只自动冻结显式依赖。
+- 关联本机仓库不会修改代码。远程仓库会浅克隆到单独的本机目录，不会自动推送。GitHub 登录需要你在官方页面确认，未获仓库访问权限时仍需管理员授权。真实仓库依赖仍需领域成员主动报告，系统只自动冻结显式依赖。
 - 已在 Apple Silicon 上试跑精简客户端和 Codex。Claude Code 适配使用隔离参数，实际可用性取决于本机 CLI 版本与授权。
 
 ## 验证

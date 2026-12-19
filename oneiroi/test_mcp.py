@@ -156,7 +156,12 @@ class TestMCP(unittest.TestCase):
         self.assertEqual(self.server.projects, ["demo"])
         discovery, listing = self.exchange(("server/discover", {}), ("tools/list", {}), role="pm", modern=True)
         self.assertIn(MODERN, discovery["result"]["supportedVersions"])
-        self.assertEqual(listing["result"]["resultType"], "complete")
+        for reply in (discovery["result"], listing["result"]):
+            self.assertEqual(reply["resultType"], "complete")
+            self.assertEqual(reply["ttlMs"], 0)
+            self.assertEqual(reply["cacheScope"], "private")
+            self.assertEqual(reply["_meta"][PREFIX + "serverInfo"]["name"], "oneiroi")
+        self.assertNotIn("ttlMs", handshake["result"])
         self.assertEqual({t["name"] for t in listing["result"]["tools"]},
                          names | {"topic_open", "topic_revise", "decision_publish"})
 

@@ -2,25 +2,27 @@
 import json
 from pathlib import Path
 import re
+import secrets
 import subprocess
+import tempfile
 from threading import RLock
 from uuid import uuid4
 
 from board import Board, check, required, now
 from meeting import Meetings
-from roster import DEFAULTS, valid_id, select_project
+from roster import ACTIVE, DEFAULTS, valid_id, select_project
 
 
-PM = dict(id="pm", name="知微", role="产品负责人", scope="澄清目标，按交付物组队，跟踪分歧和依赖，整理纪要。")
+PM = dict(id="pm", name="pm", role="产品负责人", scope="澄清目标，按交付物组队，跟踪分歧和依赖，整理纪要。")
 SAMPLES = {
-    "arch": ("林序", "评估架构边界，比较局部修复与结构调整的代价。"),
-    "dev": ("周宁", "负责实现和上下游兼容性，提交可复查的交付物。"),
-    "qa": ("许澄", "提出可复现反例，明确验收条件与回归范围。"),
+    "arch": ("arch", "评估架构边界，比较局部修复与结构调整的代价。"),
+    "dev": ("dev", "负责实现和上下游兼容性，提交可复查的交付物。"),
+    "qa": ("qa", "提出可复现反例，明确验收条件与回归范围。"),
 }
 
 
 def sample_members():
-    result = [PM]
+    result = [PM.copy()]
     for key, title in DEFAULTS.items():
         if key != "pm":
             name, scope = SAMPLES.get(key, (key, title))
@@ -40,7 +42,7 @@ def validate(members):
         result.append(dict(id=key, name=required(member,"name",48), role=required(member,"role",64),
                            scope=required(member,"scope",1600)))
     if "pm" not in seen:
-        result.insert(0,PM)
+        result.insert(0,PM.copy())
     check(2<=len(result)<=64,"每个项目需有 PM 和 1 至 63 名专业成员")
     return result
 
@@ -50,9 +52,11 @@ def inspect_repo(raw):
     if not raw.strip():
         return "", ""
     path = Path(raw.strip()).expanduser()
+    check(not re.match(r"^(https?://|git@|ssh://)", raw.strip()),
+          "这里需要本机仓库路径。请先克隆仓库、选择本机目录，或移除仓库后继续。")
     check(path.is_absolute() and path.is_dir(), "请选择本机已有的 Git 仓库绝对路径")
     path = path.resolve()
-    check((path / ".git").exists(), "请填写本地 Git 仓库或工作树的根目录")
+    check((path / ".git").exists(), "没有找到 .git。请改选仓库根目录，或移除仓库，仅用项目说明组队。")
     try:
         # No remote URL, file content, hooks or untracked paths are used.
         proc = subprocess.run(["git","--no-optional-locks","-c","core.fsmonitor=false","-C",str(path),
@@ -66,6 +70,52 @@ def inspect_repo(raw):
             if not any(re.search("secret|private|token|cred|password|key", p, re.I) for p in parts):
                 dirs.add("/".join(parts))
     return str(path), "、".join(sorted(dirs)[:65]) or "无可列出的受跟踪子目录"
+
+
+def paths_for(data):
+    source = data.get("repos")
+    if source is None:
+        source = [data["repo"]] if data.get("repo") else []
+    check(isinstance(source, list) and len(source) <= 32, "一个项目最多连接 32 个仓库")
+    check(all(isinstance(p, str) and p.strip() and len(p) <= 4096 for p in source), "仓库路径有误")
+    return list(dict.fromkeys(path.strip() for path in source))
+
+
+def inspect_repositories(paths, note=None):
+    result = []
+    names, seen = set(), set()
+    for i, raw in enumerate(paths, 1):
+        if note:
+            note("inspect", f"正在本机核对第 {i} / {len(paths)} 个 Git 工作区")
+        try:
+            path, dirs = inspect_repo(raw)
+        except ValueError as exc:
+            raise ValueError(f"第 {i} 个仓库 · {exc}") from None
+        if path in seen:
+            continue
+        seen.add(path)
+        root = Path(path).name[:120]
+        name = root
+        index = 2
+        while name.casefold() in names:
+            name = f"{root}-{index}"
+            index += 1
+        names.add(name.casefold())
+        result.append(dict(path=path, name=name, directories=dirs))
+        if note:
+            note("repository", name + " · " + dirs[:150])
+    return result
+
+
+def repo_fields(repositories, allow):
+    first = repositories[0] if repositories else {}
+    return dict(repo=first.get("path", ""), directories=first.get("directories", ""),
+                repositories=repositories, allowCodeSearch=bool(repositories) and allow is True)
+
+
+def share_overview(repositories):
+    size = max(240, 7000 // max(len(repositories), 1))
+    return [{"仓库": r["name"], "目录概览": r["directories"][:size]} for r in repositories]
 
 
 def write(path, data):
@@ -91,32 +141,60 @@ class Projects:
                            repo="", directories="", summary="按支付链路配置产品、架构、开发与测试。", kickoff="",
                            members=sample_members(), created=now(), sample=demo)
             self.persist(project)
+        for existing in self.root.glob("*/project.json"):
+            project = json.loads(existing.read_text(encoding="utf-8"))
+            if project["id"] == "demo" and project["sample"]:
+                for member in project["members"]:
+                    member["name"] = member["id"]
+            legacy = "repositories" not in project
+            if legacy:
+                repos = [dict(path=project["repo"], name=Path(project["repo"]).name,
+                              directories=project.get("directories", ""))] if project.get("repo") else []
+                project.update(repo_fields(repos, False))
+            if legacy or any("agentId" not in m or not (existing.parent / "people" / m["id"] / "mcp.token").exists()
+                   for m in project["members"]):
+                self.persist(project)
         self.services["demo"] = Meetings(Board(path.parent / "board.sqlite3", demo=demo))
 
-    def persist(self, p):
-        base = self.root / p["id"]
+    def persist(self, p, parent=None):
+        base = (parent or self.root) / p["id"]
         for member in p["members"]:
+            member["agentId"] = p["id"] + "/" + member["id"]
             folder = base / "people" / member["id"]
             (folder / "workspace").mkdir(parents=True, exist_ok=True, mode=0o700)
+            token = folder / "mcp.token"
+            if not token.exists():
+                with token.open("x", encoding="utf-8") as out:
+                    token.chmod(0o600)
+                    out.write(secrets.token_urlsafe(32))
             save_json(folder / "identity.json", member)
             context = folder / "context.md"
             if not context.exists():
                 write(context, f"# {member['name']} 的项目笔记\n\n可在这里记录个人交接事项，不作为团队决策。\n")
         save_json(base / "project.json", p)
 
-    def create(self, data):
-        repo, dirs = inspect_repo(data.get("repo",""))
-        p = dict(id="p-"+uuid4().hex[:10], title=required(data,"title",120), brief=required(data,"brief"),
-                 repo=repo, directories=dirs, members=validate(data.get("members")),
+    def create(self, data, *, project_id=None, inspected=None):
+        repos = inspected if inspected is not None else inspect_repositories(paths_for(data))
+        p = dict(id=project_id or "p-"+uuid4().hex[:10], title=required(data,"title",120),
+                 brief=required(data,"brief",10000 if project_id else 6000), **repo_fields(repos, data.get("allowCodeSearch")),
+                 references=data["references"] if project_id else [], members=validate(data.get("members")),
                  summary=str(data.get("summary",""))[:6000], kickoff=str(data.get("kickoff",""))[:6000],
                  created=now(), sample=False)
-        with self.lock:
-            self.persist(p)
+        with self.lock, tempfile.TemporaryDirectory(dir=self.root) as staging:
+            base = Path(staging) / p["id"]
+            self.persist(p, Path(staging))
             if p["kickoff"]:
                 experts=[m for m in p["members"] if m["id"]!="pm"]
-                self.board(p["id"]).act(dict(action="open", actor="pm", title=p["title"]+" · 启动会" if len(p["title"])<100 else "项目启动会",
-                    goal=p["brief"], summary=p["kickoff"], reviewers=[m["id"] for m in experts[:3]],
-                    tasks=[dict(owner=m["id"],title=m["scope"][:256]) for m in experts[:12]]))
+                reset = ACTIVE.set(p)
+                try:
+                    Board(base / "board.sqlite3").act(dict(
+                        action="open", actor="pm", title=p["title"]+" · 启动会" if len(p["title"])<100 else "项目启动会",
+                        goal=p["brief"], summary=p["kickoff"], reviewers=[m["id"] for m in experts[:3]],
+                        tasks=[dict(owner=m["id"],title=m["scope"][:256]) for m in experts[:12]]))
+                finally:
+                    ACTIVE.reset(reset)
+            base.rename(self.root / p["id"])
+            self.load(p["id"])
         return p
 
     def load(self, pid):
@@ -139,13 +217,31 @@ class Projects:
     def board(self,pid):
         return self.service(pid).board
 
+    def repositories(self, pid, data):
+        repos = inspect_repositories(paths_for(data))
+        with self.lock:
+            project = self.load(pid)
+            prior = project.get("repositories", [])
+            check(data.get("previous") == [r["path"] for r in prior],
+                  "仓库列表已变化，请刷新后重试")
+            project.update(repo_fields(repos, data.get("allowCodeSearch")))
+            save_json(self.root / pid / "project.json", project)
+        return project
+
+
     def update(self,pid,members):
         with self.lock:
             service = self.service(pid)
             p = self.load(pid)
+            has_pm = isinstance(members, list) and any(isinstance(m, dict) and m.get("id") == "pm" for m in members)
             members = validate(members)
-            old = {m["id"]:m for m in p["members"]}
+            if not has_pm:
+                members[0] = next(m for m in validate(p["members"]) if m["id"] == "pm")
+            old = {m["id"]:m for m in validate(p["members"])}
             new = {m["id"]:m for m in members}
+            for key in new.keys() - old.keys():
+                check(not (self.root / pid / "people" / key).exists(),
+                      f"{key} 是已离队成员的身份，请为新人指定新的 ID")
             changed = {k for k in old if old[k]!=new.get(k)}
             with service.board.transaction() as topics:
                 for t in topics:

@@ -4,7 +4,8 @@ import WebKit
 private let environment = ProcessInfo.processInfo.environment
 private let smoke = CommandLine.arguments.contains("--smoke")
 private let hidden = smoke || environment["ORCA_BACKGROUND_LAUNCH"] == "1"
-private let origin = URL(string: "http://127.0.0.1:19827/")!
+private let port = smoke ? UInt16(environment["ONEIROI_PORT"] ?? "19827") ?? 19827 : 19827
+private let origin = URL(string: "http://127.0.0.1:\(port)/")!
 private let home = FileManager.default.homeDirectoryForCurrentUser
 private let dataPath = environment["ONEIROI_HOME"].map {
     URL(fileURLWithPath: ($0 as NSString).expandingTildeInPath)
@@ -23,11 +24,11 @@ private func launchService() throws -> Process {
     }) else { throw CocoaError(.fileNoSuchFile) }
     let child = Process()
     child.executableURL = URL(fileURLWithPath: python)
-    child.arguments = ["-E", "-s", "-B", "-X", "utf8", root.appendingPathComponent("app.py").path, "--native"]
+    child.arguments = ["-E", "-s", "-B", "-X", "utf8", root.appendingPathComponent("app.py").path, "--native", "--port", String(port)]
     child.currentDirectoryURL = root
     let keys = ["HOME", "LANG", "LC_ALL", "TMPDIR", "SSL_CERT_FILE", "SSL_CERT_DIR",
                 "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy",
-                "ONEIROI_HOME", "ONEIROI_TOKEN", "CODEX_HOME", "CLAUDE_CONFIG_DIR"]
+                "ONEIROI_HOME", "ONEIROI_TOKEN", "CODEX_HOME", "CLAUDE_CONFIG_DIR", "SSH_AUTH_SOCK", "GH_CONFIG_DIR"]
     var env = environment.filter { keys.contains($0.key) }
     env["PATH"] = binDirs.joined(separator: ":")
     child.environment = env
@@ -38,7 +39,7 @@ private func launchService() throws -> Process {
     return child
 }
 
-final class Workbench: NSObject, NSApplicationDelegate, WKNavigationDelegate, URLSessionTaskDelegate {
+final class Workbench: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKScriptMessageHandler, URLSessionTaskDelegate {
     private var child: Process?
     private var signalSources = [DispatchSourceSignal]()
     private var window: NSWindow!
@@ -56,6 +57,10 @@ final class Workbench: NSObject, NSApplicationDelegate, WKNavigationDelegate, UR
            let other = NSRunningApplication.runningApplications(withBundleIdentifier: id).first(where: {
                $0.processIdentifier != getpid() && $0.activationPolicy == .regular
            }), let url = other.bundleURL {
+            if Bundle(url: url)?.infoDictionary?["CFBundleVersion"] as? String !=
+               Bundle.main.infoDictionary?["CFBundleVersion"] as? String {
+                return fail("另一个版本的 Oneiroi 正在运行。请保存工作并按 ⌘Q 退出旧版，再打开此版本。")
+            }
             NSWorkspace.shared.openApplication(at: url, configuration: .init())
             NSApp.terminate(nil)
             return
@@ -70,6 +75,7 @@ final class Workbench: NSObject, NSApplicationDelegate, WKNavigationDelegate, UR
         window.center()
         let config = WKWebViewConfiguration()
         if hidden { config.websiteDataStore = .nonPersistent() }
+        config.userContentController.add(self, name: "chooseRepository")
         webView = WKWebView(frame: frame, configuration: config)
         webView.navigationDelegate = self
         window.contentView = webView
@@ -106,6 +112,8 @@ final class Workbench: NSObject, NSApplicationDelegate, WKNavigationDelegate, UR
                     guard response.statusCode == 200,
                           (try? JSONDecoder().decode([String:String].self, from: data)) == ["app":"oneiroi"]
                     else { return self.fail("本机 19827 端口正被其他服务使用。") }
+                    guard response.value(forHTTPHeaderField: "X-Oneiroi-Version") == "0.2.0"
+                    else { return self.fail("检测到其他版本的团队服务，请先退出旧版本，再打开 Oneiroi。") }
                     self.webView.load(URLRequest(url: origin, cachePolicy: .reloadIgnoringLocalCacheData))
                 } else if let child = self.child, !child.isRunning, child.terminationStatus != 0 {
                     self.fail("无法启动服务。请检查 Python 3.10+、数据目录和本机 19827 端口。")
@@ -123,6 +131,13 @@ final class Workbench: NSObject, NSApplicationDelegate, WKNavigationDelegate, UR
 
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
                  decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+        if action.navigationType == .linkActivated, action.sourceFrame.isMainFrame,
+           action.targetFrame == nil, trusted, !hidden, webView.url == origin,
+           let url = action.request.url, url.scheme == "https", url.user == nil,
+           url.password == nil, url.host != nil {
+            NSWorkspace.shared.open(url)
+            return decisionHandler(.cancel)
+        }
         if action.targetFrame?.isMainFrame == false, action.request.httpMethod == "GET",
            action.request.url == origin.appendingPathComponent("guide") {
             return decisionHandler(.allow)
@@ -141,6 +156,7 @@ final class Workbench: NSObject, NSApplicationDelegate, WKNavigationDelegate, UR
             guard let expected, !expected.isEmpty, value as? String == expected else {
                 return self.fail("本机已有其他数据目录的服务。请先退出该服务，再打开 Oneiroi。")
             }
+            guard let url = webView.url, url == origin else { return }
             self.trusted = true
             self.window.title = "Oneiroi · 团队工作台"
             if smoke { self.checkRendering() } else { self.ready = true }
@@ -154,15 +170,33 @@ final class Workbench: NSObject, NSApplicationDelegate, WKNavigationDelegate, UR
             const guide = document.querySelector('iframe.guide')?.contentDocument;
             return guide?.querySelector('h1') ? {...window.oneiroiSmoke, guide: guide.title} : null;
           }
+          if (!window.oneiroiPending) {
+            if (!document.querySelector('#brief')) return null;
+            const repo = "/tmp/Oneiroi 'Demo' 仓库";
+            window.oneiroiOpenRepo(repo);
+            const prefilled = document.querySelector('.repo-chip span')?.textContent === repo.split('/').pop();
+            document.querySelector('[data-a="staff-unrepo"]').click();
+            const picker = document.querySelector('#staffMode');
+            picker.value = 'manual';
+            picker.dispatchEvent(new Event('change', {bubbles: true}));
+            const brief = document.querySelector('#brief');
+            brief.value = '测试独立团队';
+            brief.dispatchEvent(new Event('input', {bubbles: true}));
+            window.oneiroiPending = {prefilled};
+            document.querySelector('#startStaff').click();
+            return null;
+          }
+          if (!document.querySelector('[data-a="staff-accept"]')) {
+            if (intake && isBusy(intake) && !polling) updateIntake({op:'read',id:intake.id},true);
+            return null;
+          }
+          const roles = document.querySelectorAll('.roster-preview > div').length;
+          document.querySelector('nav [data-id="org"]').click();
           const employees = document.querySelectorAll('.employee').length;
-          if (!employees) return null;
-          const repo = "/tmp/Oneiroi 'Demo' 仓库";
-          window.oneiroiOpenRepo(repo);
-          const prefilled = document.querySelector('#repo')?.value === repo;
-          document.querySelector('#dialog')?.close();
           window.oneiroiSmoke = {title: document.title, page: document.querySelector('#bar strong')?.textContent,
-                                 employees, metrics: document.querySelectorAll('.metrics button').length, prefilled};
-          document.querySelector('nav [data-id="guide"]').click();
+                                 employees, roles, metrics: document.querySelectorAll('.metrics button').length,
+                                 prefilled: window.oneiroiPending.prefilled};
+          document.querySelector('[data-a="view"][data-id="guide"]').click();
           return null;
         })()
         """
@@ -172,7 +206,7 @@ final class Workbench: NSObject, NSApplicationDelegate, WKNavigationDelegate, UR
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { self.checkRendering() }
                 return
             }
-            guard result["prefilled"] as? Bool == true, result["metrics"] as? Int == 4,
+            guard result["prefilled"] as? Bool == true, result["metrics"] as? Int == 4, result["roles"] as? Int == 2,
                   let json = try? JSONSerialization.data(withJSONObject: result, options: [.sortedKeys]) else {
                 return self.fail("组织总览或仓库路径检查未通过。")
             }
@@ -227,6 +261,14 @@ final class Workbench: NSObject, NSApplicationDelegate, WKNavigationDelegate, UR
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
         if !flag { showWindow() }
         return true
+    }
+
+    func userContentController(_ userContentController: WKUserContentController,
+                               didReceive message: WKScriptMessage) {
+        guard message.name == "chooseRepository", message.frameInfo.isMainFrame,
+              message.webView === webView, message.body as? String == "open",
+              message.frameInfo.request.url == origin else { return }
+        chooseRepository()
     }
 
     @objc private func chooseRepository() {

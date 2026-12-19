@@ -6,17 +6,22 @@ import json
 import os
 from pathlib import Path
 import secrets
+import signal
 import sys
 import webbrowser
 from urllib.request import urlopen
 
 import agents
+import code_search
 from board import required, check
-from projects import Projects, inspect_repo, validate
+from projects import Projects, inspect_repo, inspect_repositories, paths_for, validate
 from roster import HOME, ROLES
+from staffing import Staffing
+from remote_git import Imports
 
 ROOT = Path(__file__).resolve().parent
 ASSETS = {"/guide": ("guide.html","text/html"), "/": ("index.html", "text/html"), "/style.css": ("style.css", "text/css"),
+          "/repos.js": ("repos.js", "application/javascript"), "/staff.js": ("staff.js", "application/javascript"), "/theme.css": ("theme.css", "text/css"),
           "/ui.js": ("ui.js", "application/javascript"), "/mark.svg": ("mark.svg", "image/svg+xml")}
 
 
@@ -44,6 +49,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", mime + "; charset=utf-8")
         self.send_header("Content-Length", str(len(content)))
         self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Oneiroi-Version", "0.2.0")
         self.send_header("X-Content-Type-Options", "nosniff")
         embedded = self.path == "/native"
         self.send_header("Cross-Origin-Resource-Policy", "cross-origin" if embedded else "same-origin")
@@ -66,7 +72,22 @@ class Handler(BaseHTTPRequestHandler):
         if not auth:
             return True
         header = self.headers.get("Authorization", "")
-        return hmac.compare_digest(header.encode(), ("Bearer " + self.server.token).encode())
+        self.member = self.headers.get("X-Oneiroi-Actor")
+        if self.member is None:
+            return hmac.compare_digest(header.encode(), ("Bearer " + self.server.token).encode())
+        pid = self.headers.get("X-Oneiroi-Project", "")
+        if self.path not in ("/api/action", "/api/state"):
+            return False
+        try:
+            registry = self.server.projects
+            with registry.lock:
+                project = registry.load(pid)
+                if not any(m["id"] == self.member for m in project["members"]):
+                    return False
+                file = registry.root / pid / "people" / self.member / "mcp.token"
+                return hmac.compare_digest(header.encode(), ("Bearer " + file.read_text().strip()).encode())
+        except (ValueError, OSError):
+            return False
 
     def do_GET(self):
         if not self.allowed(self.path not in ASSETS and self.path not in ("/health", "/native")):
@@ -84,11 +105,15 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 pid = self.headers.get("X-Oneiroi-Project","demo")
                 registry = self.server.projects
+                intakes = self.server.staffing.listing() if not self.member else []
                 with registry.lock:
                     topics = registry.board(pid).read()
                     project = registry.load(pid)
+                    if self.member:
+                        check(self.member in ROLES, "该成员已离队")
+                        return self.send(dict(topics=topics))
                     return self.send(dict(topics=topics, roles=dict(ROLES), modes=agents.available(),
-                            project=project, projects=registry.listing(), directory=str(registry.root/pid),
+                            project=project, intakes=intakes, home=str(registry.home), projects=registry.listing(), directory=str(registry.root/pid),
                             python=sys.executable, adapter=str(ROOT / "team_mcp.py")))
             except ValueError as exc:
                 return self.send({"error":str(exc)},400)
@@ -109,6 +134,34 @@ class Handler(BaseHTTPRequestHandler):
             registry = self.server.projects
             pid = self.headers.get("X-Oneiroi-Project","demo")
             op = data.get("action")
+            if self.member:
+                allowed = ["project_code_search", "message", "review", "complete", "draft", "pause"]
+                if self.member == "pm":
+                    allowed.extend(["open", "revise", "publish"])
+                if op not in allowed or self.member != data.get("actor"):
+                    return self.send({"error":"该操作不属于当前成员"}, 403)
+            if op == "inspect_local":
+                check(data.get("actor")=="human", "仅项目负责人可添加本机仓库")
+                repo, dirs = inspect_repo(required(data, "repo", 4096))
+                return self.send(dict(ok=True, repo=repo, directories=dirs))
+            if op == "import_git":
+                return self.send(dict(ok=True, repository=self.server.imports.dispatch(data)))
+            if op == "project_repos":
+                check(data.get("actor") == "human", "仅项目负责人可配置仓库")
+                project = registry.repositories(pid, data)
+                return self.send(dict(ok=True, repositories=project["repositories"]))
+            if op == "project_code_search":
+                with registry.lock:
+                    project = registry.load(pid)
+                    check(self.member and self.member in ROLES and project.get("allowCodeSearch"),
+                          "团队尚未开通 MCP 代码检索")
+                    repos = project["repositories"]
+                return self.send(code_search.across(repos, data))
+            if op == "code_search":
+                check(data.get("actor")=="human", "仅项目负责人可选取代码")
+                return self.send(code_search.across(inspect_repositories(paths_for(data)), data))
+            if op == "staffing":
+                return self.send(dict(ok=True, job=self.server.staffing.dispatch(data)))
             if op in ("project_create","staff","project_update"):
                 check(data.get("actor")=="human","由项目拥有者执行")
                 if op == "staff":
@@ -135,6 +188,8 @@ def create_server(home=HOME, port=19827, demo=False):
     server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
     server.token = credential(home)
     server.projects = Projects(home,demo=demo)
+    server.staffing = Staffing(server.projects)
+    server.imports = Imports(home)
     server.meetings = server.projects.service("demo")
     server.board = server.meetings.board
     return server
@@ -162,11 +217,18 @@ def main():
     print(f"Oneiroi  {url}    数据保存在 {HOME}    Ctrl+C 停止服务", flush=True)
     if args.open:
         webbrowser.open(url)
+    def stop(*_args):
+        raise KeyboardInterrupt
+
+    signal.signal(signal.SIGTERM, stop)
     with server:
         try:
             server.serve_forever()
         except KeyboardInterrupt:
             pass
+        finally:
+            server.staffing.close()
+            server.imports.close()
 
 
 if __name__ == "__main__":
