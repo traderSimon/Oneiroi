@@ -94,19 +94,24 @@ def apply(topics, data):
     check(isinstance(data, dict), "请求格式有误")
     op = required(data, "action", 32)
     actor = role(data.get("actor"), ("human",))
-    if op == "open":
+    if op in ("open", "idea"):
         check(actor in ("pm", "human"), "只有 PM 或用户能新建议题")
+        check(op != "idea" or actor == "human", "新想法由负责人提交")
         goal = required(data, "goal", 10000)
         deps = data.get("depends", [])
         check(isinstance(deps, list), "决策引用应为列表")
         for key in deps:
             check(current(find(topics, key)), "只能依赖生效的决策")
+        plan = (dict(reviewers=[], tasks=[], version=1, reviews={}, status="review", minutes=None, summary=goal)
+                if op == "idea" else proposal(data, 1))
         t = dict(id="T-" + str(len(topics) + 1).zfill(3), title=required(data, "title", 120),
                  goal=goal, owner="pm", decisions=[], messages=[], drafts=[], archive=[],
                  job=None, error="", depends=list(dict.fromkeys(deps)), pauseReason="",
-                 **proposal(data, 1))
+                 **plan)
         topics.insert(0, t)
-        message(t, actor, "创建了议题，邀请 " + "、".join(ROLES[x] for x in t["reviewers"]) + " 参与评审", kind="event")
+        note = ("已保存目标，等待 PM 分工" if op == "idea" else
+                "创建了议题，邀请 " + "、".join(ROLES[x] for x in t["reviewers"]) + " 参与评审")
+        message(t, actor, note, kind="event")
         return t
     t = find(topics, data.get("id"))
     check(type(data.get("version")) is int and t["version"] == data["version"], "版本已更新，请重读方案后再操作")
@@ -185,7 +190,9 @@ class Board:
                 seed(topics)
             for t in topics:
                 if t["job"]:
-                    t.update(job=None, error="上次运行中断，可继续推进。")
+                    notice = ("上次排队时应用退出，未启动模型。可继续推进。"
+                              if t["job"].get("queued") else "上次运行中断，可继续推进。")
+                    t.update(job=None, error=notice)
                     if t.get("progress"):
                         t["progress"]["phase"] = "stopped"
 
@@ -253,4 +260,7 @@ class Board:
                 begin(t, data, key)
             t.update(job=dict(key=key, stage="正在准备会议", mode=data["mode"],
                               kind=data.get("job"), pm=data.get("pmLabel", ""), started=now()), error="")
+            if data.get("queued") and data.get("job") == "drive":
+                t["job"].update(queued=True, stage="排队中，空出名额后自动开始")
+                t["progress"].update(phase="queued")
             return key

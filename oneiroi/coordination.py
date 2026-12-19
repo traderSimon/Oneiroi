@@ -52,7 +52,8 @@ def begin(t, data, key):
     t["progress"] = dict(key=key, caller=actor, reason=agenda, invited=invited, phase="planning",
                          used=0, limit=MAX_CALLS, answers=answers[-6:], question="", options=[], active={},
                          summary="", plans=0, started=now())
-    message(t, actor, agenda + (" · 邀请 " + "、".join(invited) if invited else ""), kind="convene")
+    message(t, actor, agenda + (" · 邀请 " + "、".join(invited) if invited else ""),
+            kind="queued" if data.get("queued") else "convene")
 
 
 def team_note(t, author, body, kind, to="all"):
@@ -93,11 +94,22 @@ class Coordination:
             check(p["used"] < p["limit"], "达到本轮调用上限，已保存现有结果。可继续推进。")
             check(role in ROLES, "成员已离队")
             p["used"] += 1
-            p["active"][token] = dict(role=role, stage=label, at=now())
+            p["active"][token] = dict(role=role, stage=label, at=now(),
+                                      profile=profiles.profile(ACTIVE.get(), role))
             t["job"]["stage"] = label
+        def milestone(event, _):
+            if event not in ("waiting", "turn", "response", "reconnect"):
+                return
+            with self.active() as (_, topic):
+                entry = topic["progress"]["active"][token]
+                entry.update(signal=event, signalAt=now())
+                if event == "reconnect":
+                    entry["reconnects"] = entry.get("reconnects", 0) + 1
+        signal = agents.MILESTONE.set(milestone)
         try:
             return fn(*args)
         finally:
+            agents.MILESTONE.reset(signal)
             with self.active() as (_, t):
                 people = t["progress"]["active"]
                 people.pop(token, None)

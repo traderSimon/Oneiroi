@@ -219,3 +219,82 @@
   font-size: 13px;
   line-height: 1.6;
 }
+
+.drive-header {
+  font-size: 13px;
+  margin-bottom: 14px;
+}
+.drive-header small,
+.drive-calls,
+.version small {
+  color: var(--muted);
+  font-size: 12px;
+}
+.drive-text .tags {
+  min-width: 0;
+  flex-wrap: nowrap;
+}
+.drive-text .pill,
+.topic-links .recent small {
+  flex: none;
+}
+.drive-title,
+.topic-links .topic-title {
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  overflow: hidden;
+}
+.topic-links .topic-title {
+  min-width: 0;
+  flex: 1;
+  text-align: left;
+}
+.topic-links .recent small,
+.queue-advice,
+.drive-call strong {
+  color: var(--accent);
+  font-weight: 500;
+}
+.topic-links .recent small {
+  font-size: 12px;
+}
+.overview-drive .drive-line + .drive-line {
+  border-top: 1px solid var(--line);
+  margin-top: 14px;
+  padding-top: 14px;
+}
+.drive-calls {
+  flex: 1 0 100%;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.6;
+}
+.drive-line + .drive-calls {
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+}
+.drive-call {
+  display: flex;
+  justify-content: space-between;
+  gap: 2px 12px;
+  flex-wrap: wrap;
+}
+.drive-call span:first-child {
+  color: var(--body);
+}
+.drive-call + .drive-call {
+  margin-top: 5px;
+}
+[data-drive-service] {
+  margin-bottom: 12px;
+  color: var(--red);
+  font-size: 13px;
+}
+@media (max-width: 670px) {
+  .drive-call {
+    flex-direction: column;
+  }
+  .drive-line .drive-text {
+    flex-basis: 100%;
+  }
+}

@@ -21,6 +21,7 @@ from roster import ACTIVE, ROLES
 MODES = ("codex", "claude")
 TIMEOUT = 360
 CANCEL = ContextVar("meeting_cancel", default=None)
+MILESTONE = ContextVar("oneiroi_milestone", default=None)
 
 
 def system_network():
@@ -118,6 +119,15 @@ def invoke(command, message, cwd, mode, seconds):
     from pm_cli import stop_child
     if stop.is_set():
         raise AgentError("已停止本次调用")
+    if mode == "codex" and MILESTONE.get():
+        from pm_cli import Cancelled, exchange
+        last = Path(cwd) / "answer.txt"
+        command = [*command[:-1], "--json", "--output-last-message", str(last), "-"]
+        try:
+            raw = exchange(command, message, cwd, last, mode, MILESTONE.get(), stop, seconds)
+        except Cancelled:
+            raise AgentError("已停止本次调用") from None
+        return subprocess.CompletedProcess(command, 0, raw, "")
     end = time.monotonic() + seconds if seconds else None
     with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                           start_new_session=os.name == "posix", **opts) as proc:

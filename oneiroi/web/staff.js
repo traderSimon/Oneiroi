@@ -125,10 +125,10 @@ function renderSidebar() {
   <div class="sidehead">项目空间</div>
   <div class="project-switch">${icon('folder')}<span>${duplicate ? projectName(db.project) : esc(db.project.title)}</span>${db.project.sample ? '<small>示例</small>' : ''}${icon('down')}
   <select id="pick" aria-label="切换项目"><option disabled value="" selected>切换项目</option>${db.projects.map((p) => `<option value="${esc(p.id)}">${projectName(p)}${p.sample ? ' · 示例' : ''}${p.id === projectId ? ' ✓' : ''}</option>`).join('')}</select></div>
-  <nav>${nav('org', '团队总览')}${nav('team', '成员与身份', db.project.members.length)}${nav('inbox', '团队消息', pendingReplies || '')}${nav('pm', 'PM 跟进', db.topics.filter((t) => t.progress?.question && t.status !== 'paused').length || '')}${nav('tasks', '任务看板', countTasks() || '')}${nav('book', '知识库')}</nav>
+  <nav>${nav('org', '团队总览')}${nav('team', '成员与身份', db.project.members.length)}${nav('inbox', '团队消息', pendingReplies || '')}${nav('pm', 'PM 跟进', db.topics.filter((t) => (t.progress?.question || t.error) && t.status !== 'paused').length || '')}${nav('tasks', '任务看板', countTasks() || '')}${nav('book', '知识库')}</nav>
   <div class="sidehead spread">议题与会议${btn('new', window.OneiroiDrive.auto() ? '<span class="sr">提个想法</span>' : '<span class="sr">新建议题</span>', '', '', 'plus')}</div>
-  <div class="topic-links">${db.topics.map((t) => btn('topic', `<span class="dot ${t.status}"></span><span>${esc(t.title)}</span>`, `nav recent ${view === 'room' && t.id === active ? 'active' : ''}`, t.id)).join('') || btn('new', window.OneiroiDrive.auto() ? '提个想法' : '新建议题', 'nav', '', 'plus')}</div>
-  <div class="bottom">${btn('mcp', '连接 MCP', 'nav', '', 'plug')}${nav('guide', '协作指南')}<div class="version row"><i class="dot online"></i>本机服务 <span>v0.4.0</span></div></div>`
+  <div class="topic-links">${db.topics.map((t) => btn('topic', `<span class="dot ${t.job?.queued ? 'review' : t.error ? 'paused' : t.status}"></span><span class="topic-title">${esc(t.title)}</span>${t.job || t.error || t.progress?.question ? `<small>${esc(window.OneiroiDrive.status(t))}</small>` : ''}`, `nav recent ${view === 'room' && t.id === active ? 'active' : ''}`, t.id)).join('') || btn('new', window.OneiroiDrive.auto() ? '提个想法' : '新建议题', 'nav', '', 'plus')}</div>
+  <div class="bottom">${btn('mcp', '连接 MCP', 'nav', '', 'plug')}${nav('guide', '协作指南')}<div class="version row"><i class="dot online"></i><small>本机服务</small> <span>v0.4.1</span></div></div>`
   $('#sidebar').scrollTop = folded
 }
 function resetIntake() {
@@ -326,10 +326,7 @@ function renderIntake() {
 
 let lastSuccess = 0
 function tick() {
-  const run = $('#runElapsed')
-  if (run?.dataset.started) {
-    run.textContent = `${elapsed(Date.now() - Date.parse(run.dataset.started))} · `
-  }
+  window.OneiroiDrive.updateClocks()
   if (view !== 'staff' || !isBusy(intake) || !$('#jobClock')) {
     return
   }

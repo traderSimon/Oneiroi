@@ -53,7 +53,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", mime + "; charset=utf-8")
         self.send_header("Content-Length", str(len(content)))
         self.send_header("Cache-Control", "no-store")
-        self.send_header("X-Oneiroi-Version", "0.4.0")
+        self.send_header("X-Oneiroi-Version", "0.4.1")
         self.send_header("X-Content-Type-Options", "nosniff")
         embedded = self.path == "/native"
         self.send_header("Cross-Origin-Resource-Policy", "cross-origin" if embedded else "same-origin")
@@ -111,13 +111,15 @@ class Handler(BaseHTTPRequestHandler):
                 registry = self.server.projects
                 intakes = self.server.staffing.listing() if not self.member else []
                 with registry.lock:
-                    topics = registry.board(pid).read(metadata_only=True)
+                    service = registry.service(pid)
+                    topics = service.board.read(metadata_only=True)
                     project = registry.load(pid)
                     if self.member:
                         check(self.member in ROLES, "该成员已离队")
                         return self.send(dict(topics=topics))
                     return self.send(dict(topics=topics, roles=dict(ROLES), modes=agents.available(),
-                            catalog=profiles.catalog(), mail=registry.service(pid).inbox.items(), project=project, intakes=intakes, home=str(registry.home), projects=registry.listing(), directory=str(registry.root/pid),
+                            catalog=profiles.catalog(), mail=service.inbox.items(), schedule=service.schedule(),
+                            project=project, intakes=intakes, home=str(registry.home), projects=registry.listing(), directory=str(registry.root/pid),
                             python=sys.executable, adapter=str(ROOT / "team_mcp.py")))
             except ValueError as exc:
                 return self.send({"error":str(exc)},400)
@@ -173,15 +175,17 @@ class Handler(BaseHTTPRequestHandler):
                         check(p["autonomy"].get("autopilot"), "请先授权 PM 自主推进")
                         if op == "idea":
                             goal = required(data, "goal")
-                            key = service.board.act(dict(actor="human", action="open",
+                            key = service.board.act(dict(actor="human", action="idea",
                                 title=(str(data.get("title") or "").strip() or goal.splitlines()[0])[:100],
-                                goal=goal, reviewers=[next(k for k in ROLES if k != "pm")],
-                                tasks=[dict(owner="pm",title="按目标安排首轮工作")], depends=data.get("depends", [])))
+                                goal=goal, depends=data.get("depends", [])))
                             registry.begin(pid, key, 1, "pm", "接到新想法，按需组织并交付", kickoff=True)
                         else:
                             key = registry.begin(pid, data.get("id"), data.get("version"), actor,
                                 "结合目前已知的需求、讨论和异议推进工作", answer=data.get("answer", ""))
                         result = dict(id=key)
+                    if op in ("meeting_request", "drive", "idea"):
+                        waiting = service.schedule()["waiting"]
+                        result["queuePosition"] = waiting.index(result["id"]) + 1 if result["id"] in waiting else 0
                 return self.send(dict(ok=True, **result))
             if op == "models_refresh":
                 check(data.get("actor") == "human", "请在工作台刷新模型列表")
@@ -288,6 +292,9 @@ def main():
         except KeyboardInterrupt:
             pass
         finally:
+            with server.projects.lock:
+                for service in server.projects.services.values():
+                    service.closing = True
             server.staffing.close()
             server.imports.close()
             for service in list(server.projects.services.values()):

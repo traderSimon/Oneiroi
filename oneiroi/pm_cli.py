@@ -156,44 +156,50 @@ def propose(data, context, note, cancel):
         message = request_text(data, context)
         note("launch", f"启动 {name}，请求 PM 评估分工" + (" · " + profiles.title(settings) if settings else ""))
         try:
-            with (
-                tempfile.TemporaryFile("w+b", dir=directory) as stdin,
-                tempfile.TemporaryFile("w+b", dir=directory) as err,
-            ):
-                stdin.write(message.encode("utf-8"))
-                stdin.seek(0)
-                proc = subprocess.Popen(
-                    command,
-                    cwd=directory,
-                    env=agents._environment(mode),
-                    stdin=stdin,
-                    stdout=subprocess.PIPE,
-                    stderr=err,
-                    start_new_session=os.name == "posix",
-                    shell=False,
-                )
-                try:
-                    raw, problems = consume(proc, mode, note, cancel, profiles.timeout(settings, TIMEOUT))
-                    if cancel.is_set():
-                        raise Cancelled()
-                    if proc.returncode or not (raw or last.is_file()):
-                        err.seek(max(0, err.tell() - 131072))
-                        detail = err.read().decode("utf-8", "replace")
-                        raise agents._failure(
-                            mode, subprocess.CompletedProcess([], proc.returncode, problems, detail)
-                        )
-                    if last.is_file():
-                        raw = last.read_text(encoding="utf-8")
-                finally:
-                    stop_child(proc)
-                    proc.stdout.close()
+            raw = exchange(command, message, directory, last, mode, note, cancel,
+                           profiles.timeout(settings, TIMEOUT), staffing=True)
         except OSError:
             raise agents.AgentError(f"{name} 无法启动，请检查命令行客户端及权限。") from None
         note("validate", "收到 PM 回复，核对成员与交付条件")
         return parse_reply(raw, data)
 
 
-def consume(proc, mode, note, cancel, seconds=TIMEOUT):
+def exchange(command, message, directory, last, mode, note, cancel, seconds, *, staffing=False):
+    with (
+        tempfile.TemporaryFile("w+b", dir=directory) as stdin,
+        tempfile.TemporaryFile("w+b", dir=directory) as err,
+    ):
+        stdin.write(message.encode("utf-8"))
+        stdin.seek(0)
+        proc = subprocess.Popen(
+            command,
+            cwd=directory,
+            env=agents._environment(mode),
+            stdin=stdin,
+            stdout=subprocess.PIPE,
+            stderr=err,
+            start_new_session=os.name == "posix",
+            shell=False,
+        )
+        try:
+            raw, problems = consume(proc, mode, note, cancel, seconds, staffing=staffing)
+            if cancel.is_set():
+                raise Cancelled()
+            if proc.returncode or not (raw or last.is_file()):
+                err.seek(max(0, err.tell() - 131072))
+                detail = err.read().decode("utf-8", "replace")
+                raise agents._failure(
+                    mode, subprocess.CompletedProcess([], proc.returncode, problems, detail)
+                )
+            if last.is_file():
+                raw = last.read_text(encoding="utf-8")
+        finally:
+            stop_child(proc)
+            proc.stdout.close()
+    return raw
+
+
+def consume(proc, mode, note, cancel, seconds=TIMEOUT, *, staffing=False):
     channel = queue.Queue()
 
     def read():
@@ -214,7 +220,9 @@ def consume(proc, mode, note, cancel, seconds=TIMEOUT):
         if cancel.is_set():
             raise Cancelled()
         if deadline and time.monotonic() > deadline:
-            raise agents.AgentError(f"PM 等待超过 {seconds // 60} 分钟，已停止本次调用。可重试或手动组队。")
+            if staffing:
+                raise agents.AgentError(f"PM 等待超过 {seconds // 60} 分钟，已停止本次调用。可重试或手动组队。")
+            raise agents.AgentError(f"Codex 等待超过 {seconds // 60} 分钟，已停止本次调用。")
         if ended and proc.poll() is not None:
             break
         try:
@@ -235,8 +243,10 @@ def consume(proc, mode, note, cancel, seconds=TIMEOUT):
             continue
         kind = event.get("type")
         if kind in ("thread.started", "turn.started") and not announced:
-            note("waiting", "Codex 已启动，等待 PM 回复")
+            note("waiting", "Codex 已启动，等待 PM 回复" if staffing else "Codex 已启动，等待回复")
             announced = True
+        if kind == "turn.started" and not staffing:
+            note("turn", "Codex 已开始本次请求")
         elif kind in ("error", "turn.failed"):
             problems = (problems + str(event))[-32000:]
             if "reconnecting" in line.lower():
@@ -248,5 +258,7 @@ def consume(proc, mode, note, cancel, seconds=TIMEOUT):
                 and item.get("type") == "agent_message"
                 and isinstance(item.get("text"), str)
             ):
+                if not staffing:
+                    note("response", "已收到公开回复，等待本次调用结束")
                 answer = item["text"][-100000:]
     return answer, problems

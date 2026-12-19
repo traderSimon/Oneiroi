@@ -2,15 +2,19 @@
 import json
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 from threading import Event
 import unittest
+from unittest.mock import patch
 from uuid import uuid4
 
-from board import apply, can_publish
+import agents
+from board import Board, apply, can_publish
 from coordination import Coordination, MAX_CALLS
 import deliverables
 from meeting import Stopped, context
+from pm_cli import consume
 from projects import Projects
 from roster import ACTIVE
 from staffing import Staffing
@@ -200,3 +204,76 @@ class CoordinationBoundaries(unittest.TestCase):
         with self.assertRaises(ValueError):
             deliverables.read(topic, request)
         self.assertEqual(deliverables.read(topic, request, operator=True)["text"], "样" * 8001)
+
+    def test_waiting_drives_start_in_order_once_and_skip_canceled_or_paused_requests(self):
+        self.room.capacity = 1
+        gate = Event()
+        calls = []
+        workers = []
+
+        def answer(goal, *_):
+            calls.append((ACTIVE.get()["id"], goal))
+            if goal == "first":
+                gate.wait(timeout=10)
+            return dict(action="ask", question="需确认兼容期")
+
+        with patch.object(agents, "available", return_value={"codex": True}), \
+                patch.object(deliverables, "lead", side_effect=answer):
+            for name in ("first", "second", "canceled", "paused", "last"):
+                key = self.board.act(dict(action="idea", actor="human", title=name, goal=name))
+                self.registry.begin(self.pid, key, 1, "human", name)
+            try:
+                topics = {t["goal"]: t for t in self.board.read()}
+                self.assertEqual(self.room.schedule()["waiting"], ["T-003", "T-004", "T-005", "T-006"])
+                second = topics["second"]
+                self.assertEqual((second["progress"]["used"], second["tasks"], second["reviewers"]), (0, [], []))
+                with self.assertRaises(ValueError):
+                    self.registry.begin(self.pid, second["id"], 1, "human", "duplicate")
+                item = topics["canceled"]
+                self.room.stop(dict(actor="human", id=item["id"], key=item["job"]["key"]))
+                self.board.act(dict(action="pause", actor="human", id=topics["paused"]["id"], version=1,
+                                    reason="上游契约失效"))
+                self.room.prune()
+                self.assertEqual(self.room.schedule()["waiting"], ["T-003", "T-006"])
+                self.registry.create(self.project)
+            finally:
+                gate.set()
+            for _ in range(3):
+                with self.room.lock:
+                    workers = [worker for _, worker in self.room.jobs.values()]
+                for worker in workers:
+                    worker.join(timeout=5)
+            self.assertEqual(calls, [(self.pid, name) for name in ("first", "second", "last")])
+            self.assertFalse(self.room.schedule()["waiting"])
+            self.assertFalse(any(t["job"] for t in self.board.read()))
+
+    def test_no_implicit_restart_or_spend_after_queue_interruption_or_revocation(self):
+        self.room.capacity = 0
+        with patch.object(agents, "available", return_value={"codex": True}):
+            self.registry.begin(self.pid, self.target["id"], 1, "human", "等待授权")
+            self.registry.revise_settings(self.pid, dict(teamVersion=1, autonomy={}))
+            self.assertEqual(self.room.schedule()["waiting"], [])
+            self.assertIsNone(self.board.read()[0]["job"])
+            self.registry.revise_settings(self.pid, dict(teamVersion=2, autonomy=dict(autopilot=True)))
+            self.registry.begin(self.pid, self.target["id"], 1, "human", "新请求")
+            self.assertTrue(self.board.read()[0]["job"]["queued"])
+        restored = Board(self.board.path).read()[0]
+        self.assertIsNone(restored["job"])
+        self.assertEqual(restored["progress"]["used"], 0)
+        self.assertEqual(restored["progress"]["phase"], "stopped")
+
+    def test_progress_exposes_only_known_public_events_and_returns_only_final_output(self):
+        events = [
+            {"type": "thread.started", "thread_id": "not-public"},
+            {"type": "turn.started"},
+            {"type": "error", "message": "Reconnecting not-public"},
+            {"type": "item.completed", "item": {"type": "reasoning", "text": "not-public"}},
+            {"type": "item.completed", "item": {"type": "agent_message", "text": "result"}},
+        ]
+        notices = []
+        with subprocess.Popen([sys.executable, "-c", "import sys; sys.stdout.write(sys.argv[1])",
+                               "\n".join(json.dumps(x) for x in events)], stdout=subprocess.PIPE) as child:
+            answer, _ = consume(child, "codex", lambda event, note: notices.append((event, note)), Event(), 5)
+        self.assertEqual(answer, "result")
+        self.assertEqual([event for event, _ in notices], ["waiting", "turn", "reconnect", "response"])
+        self.assertNotIn("not-public", repr(notices))

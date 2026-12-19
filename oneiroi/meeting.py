@@ -2,7 +2,7 @@
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import contextmanager, nullcontext
 from contextvars import copy_context
-from threading import BoundedSemaphore, Thread, Event, RLock
+from threading import Thread, Event, RLock
 import json
 
 import agents
@@ -43,10 +43,12 @@ class Meetings:
         self.board = board
         self.registry = registry
         self.inbox = Inbox(board, registry) if registry else None
-        self.capacity = BoundedSemaphore(2)
+        self.capacity = 2
+        self.waiting = {}
+        self.closing = False
         self.jobs = {}
         self.autonomous = set()
-        self.lock = RLock()
+        self.lock = registry.lock if registry else RLock()
 
     def start(self, data, *, delegated=False):
         mode = data.get("mode")
@@ -69,27 +71,71 @@ class Meetings:
             data["pmLabel"] = profiles.title(profiles.normalize(profiles.profile(project, "pm"), True))
         else:
             data.pop("pmLabel", None)
-        check(self.capacity.acquire(blocking=False), "已有两场会议运行中，请稍后再试")
-        key = None
-        try:
-            key = self.board.start(data)
-            cancel = Event()
-            worker = Thread(target=copy_context().run, args=(self.run, data, key, cancel), daemon=True)
-            with self.lock:
-                self.jobs[key] = (cancel, worker)
-                if delegated:
-                    self.autonomous.add(key)
-                worker.start()
-        except Exception:
-            self.capacity.release()
-            if key:
-                with self.lock:
-                    self.jobs.pop(key, None)
-                    self.autonomous.discard(key)
-                with self.active(data, key) as (_, t):
-                    t.update(job=None, error="无法启动工作线程")
-            raise
+        with self.lock:
+            check(not self.closing, "工作台正在退出")
+            full = len(self.jobs) >= self.capacity
+            check(delegated or not full, "已有两项在运行，单次会议请稍后再试")
+            key = self.board.start(dict(data, queued=full))
+            if full:
+                self.waiting[key] = (data, copy_context())
+            else:
+                self.launch(data, key, copy_context())
         return data["id"]
+
+    def launch(self, data, key, ctx):
+        try:
+            cancel = Event()
+            worker = Thread(target=ctx.run, args=(self.run, data, key, cancel), daemon=True)
+            self.jobs[key] = (cancel, worker)
+            if data["job"] == "drive":
+                self.autonomous.add(key)
+            worker.start()
+        except Exception:
+            self.jobs.pop(key, None)
+            self.autonomous.discard(key)
+            with self.active(data, key) as (_, t):
+                t.update(job=None, error="无法启动工作线程")
+                if t.get("progress"):
+                    t["progress"]["phase"] = "stopped"
+            raise
+
+    def schedule(self):
+        with self.lock:
+            return dict(limit=self.capacity, running=len(self.jobs),
+                        waiting=[spec["id"] for spec, _ in self.waiting.values()])
+
+    def dispatch(self):
+        """Called under the project lock. Waiting items have no thread and reserve no model calls."""
+        while not self.closing and self.waiting and len(self.jobs) < self.capacity:
+            key = next(iter(self.waiting))
+            data, ctx = self.waiting.pop(key)
+            try:
+                with self.active(data, key) as (_, topic):
+                    job = topic["job"]
+                    check(job.get("queued") and topic["version"] == data["version"], "排队期间版本发生变化")
+                    job.update(queued=False, queuedAt=job["started"], started=now(), stage="已轮到本议题，正在准备")
+                    topic["progress"].update(phase="planning", started=job["started"])
+                self.launch(data, key, ctx)
+            except Stopped:
+                continue
+            except (RuntimeError, ValueError) as exc:
+                try:
+                    with self.active(data, key) as (_, topic):
+                        topic.update(job=None, error=str(exc)[:200])
+                        topic["progress"]["phase"] = "stopped"
+                except Stopped:
+                    pass
+
+    def cancel_waiting(self, reason):
+        with self.lock:
+            if not self.waiting:
+                return
+            with self.board.transaction() as topics:
+                for topic in topics:
+                    if topic["job"] and topic["job"]["key"] in self.waiting:
+                        topic.update(job=None, error=reason)
+                        topic["progress"]["phase"] = "stopped"
+            self.waiting.clear()
 
     @contextmanager
     def active(self, data, key):
@@ -101,16 +147,17 @@ class Meetings:
 
     def stop(self, data):
         check(data.get("actor") == "human", "仅负责人可停止会议")
-        with self.board.transaction() as topics:
+        with self.lock, self.board.transaction() as topics:
             topic = find(topics, data.get("id"))
             check(topic["job"] and data.get("key") == topic["job"]["key"], "这次运行已经结束")
-            with self.lock:
-                item = self.jobs.get(data["key"])
-                if item:
-                    item[0].set()
-            topic.update(job=None, error="本次运行已停止，已完成的记录予以保留。")
+            item = self.jobs.get(data["key"])
+            if item:
+                item[0].set()
+            waiting = self.waiting.pop(data["key"], None)
+            notice = "已取消排队，本轮未调用模型。" if waiting else "本次运行已停止，已完成的记录予以保留。"
+            topic.update(job=None, error=notice)
             if topic.get("progress"):
-                topic["progress"]["phase"] = "stopped"
+                topic["progress"].update(phase="stopped", active={})
             return topic["id"]
 
     def settings_changed(self, p):
@@ -121,19 +168,23 @@ class Meetings:
                     self.jobs[key][0].set()
 
     def prune(self):
-        active = {t["job"]["key"] for t in self.board.read() if t["job"]}
         with self.lock:
+            active = {t["job"]["key"] for t in self.board.read() if t["job"]}
+            for key in self.waiting.keys() - active:
+                self.waiting.pop(key)
             for key, (cancel, _) in self.jobs.items():
                 if key not in active:
                     cancel.set()
 
     def close(self):
+        with self.lock:
+            self.closing = True
+            self.cancel_waiting("退出时已取消排队，尚未调用模型。请确认后继续。")
+            workers = list(self.jobs.values())
+            for cancel, _ in workers:
+                cancel.set()
         if self.inbox:
             self.inbox.close()
-        with self.lock:
-            workers = list(self.jobs.values())
-        for cancel, _ in workers:
-            cancel.set()
         for _, worker in workers:
             worker.join(timeout=2)
 
@@ -271,4 +322,4 @@ class Meetings:
             with self.lock:
                 self.jobs.pop(key, None)
                 self.autonomous.discard(key)
-            self.capacity.release()
+                self.dispatch()

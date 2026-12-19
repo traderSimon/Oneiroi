@@ -4,6 +4,7 @@ paths.inbox = 'M3 5h18v14H3zM3 6l9 7 9-7'
 pages.inbox = '团队消息'
 Object.assign(labels, {
   convene: '召集',
+  queued: '已排队',
   consult: '短会',
   reply: '回应',
   question: '等你判断',
@@ -53,6 +54,9 @@ window.OneiroiDrive = (() => {
     if (t.status === 'paused') {
       return '已暂停'
     }
+    if (t.job?.queued) {
+      return '排队中'
+    }
     if (t.job) {
       return t.job.kind === 'drive'
         ? phases[t.progress?.phase] || '运行中'
@@ -61,6 +65,12 @@ window.OneiroiDrive = (() => {
           : '会议进行中'
     }
     if (t.error) {
+      if (t.error.includes('已取消排队')) {
+        return '排队已取消'
+      }
+      if (t.error.includes('未能启动') || t.error.includes('未启动模型')) {
+        return '尚未启动'
+      }
       return t.error.includes('已停止') ? '已停止' : '运行中断'
     }
     if (t.status === 'decided' && t.tasks.every((x) => x.done)) {
@@ -70,6 +80,9 @@ window.OneiroiDrive = (() => {
       return '等你判断'
     }
     if (t.status === 'review') {
+      if (!t.reviewers.length) {
+        return '待分工'
+      }
       if (objections(t)) {
         return '待修订'
       }
@@ -104,16 +117,25 @@ window.OneiroiDrive = (() => {
     if (t.status === 'paused') {
       return '与此决定相关的工作已冻结。'
     }
+    if (t.job?.queued) {
+      return `队列第 ${queueIndex(t)} 位，空出名额后自动开始`
+    }
     if (t.job) {
       return t.job.stage
     }
     if (t.progress?.question) {
       return t.progress.question
     }
+    if (t.error?.includes('已有两场会议运行中')) {
+      return '上次提交时两个名额都在使用，旧版未排队。内容已保存，可直接交给 PM 推进。'
+    }
     if (t.error) {
       return t.error
     }
     if (t.status === 'review') {
+      if (!t.reviewers.length) {
+        return '目标已保存，等待 PM 安排分工。'
+      }
       if (objections(t)) {
         return `本轮已结束，${objections(t)} 位成员要求修改。${auto() ? '可让 PM 直接修订并邀请原评审人复核。' : '当前无人运行。授权 PM 后可接着推进。'}`
       }
@@ -156,34 +178,130 @@ window.OneiroiDrive = (() => {
     const title = t.progress?.question ? '答复 PM' : t.progress ? '继续推进' : '交给 PM 推进'
     return btn('drive-start', title, 'primary', t.id, 'pm')
   }
+  const queueIndex = (t) => db.schedule.waiting.indexOf(t.id) + 1
+  const queueHint = () =>
+    db.schedule.running >= db.schedule.limit
+      ? `<p class="queue-advice">本团队已有 ${db.schedule.running} 项在运行。新请求将排在第 ${db.schedule.waiting.length + 1} 位，空出名额后自动开始。排队时不调用模型，可随时取消。</p>`
+      : ''
+  const duration = (at) =>
+    `<time data-drive-start="${esc(at)}">${elapsed(Date.now() - Date.parse(at))}</time>`
+  const signals = {
+    waiting: 'Codex 已启动',
+    turn: '等待模型返回',
+    response: '已收到回复，等待调用结束',
+    reconnect: '连接中断，正在重连'
+  }
+  let lastPoll = 0
+  function connected() {
+    lastPoll = Date.now()
+  }
+  function updateClocks() {
+    const now = Date.now()
+    const stale = now - lastPoll > 12000
+    for (const node of document.querySelectorAll('[data-drive-start]')) {
+      const ms = (stale ? lastPoll : now) - Date.parse(node.dataset.driveStart)
+      node.textContent = elapsed(ms)
+    }
+    for (const node of document.querySelectorAll('[data-drive-signal]')) {
+      const ms = (stale ? lastPoll : now) - Date.parse(node.dataset.driveSignal)
+      node.textContent = ms > 120000 ? ` · ${elapsed(ms)}没有新回执` : ''
+    }
+    for (const node of document.querySelectorAll('[data-drive-service]')) {
+      node.hidden = !stale
+      node.textContent = stale ? '长时间未取得本机状态，下方为上次记录。恢复连接后会自动刷新。' : ''
+    }
+    const online = $('#sidebar .version')
+    if (online) {
+      online.querySelector('i').className = stale ? 'dot paused' : 'dot online'
+      online.querySelector('small').textContent = stale ? '等待连接' : '本机服务'
+    }
+  }
+  function waitDetails(t) {
+    if (!t.job || t.job.queued || t.job.kind !== 'drive') {
+      return ''
+    }
+    const calls = Object.values(t.progress.active)
+    if (!calls.length) {
+      return ''
+    }
+    return `<div class="drive-calls">${calls
+      .map((c) => {
+        const signal = signals[c.signal] || '等待 Codex 启动'
+        const model = c.profile || db.project.profiles[c.role]
+        const timing = window.OneiroiChoices.label(model)
+        return `<div class="drive-call"><span>${esc(c.stage)} · ${duration(c.at)}</span><span>${esc(signal)}${c.reconnects ? ` · 重连尝试 ${c.reconnects} 次` : ''} · ${timing}<strong data-drive-signal="${esc(c.signalAt || c.at)}"></strong></span></div>`
+      })
+      .join('')}</div>`
+  }
+  function latest(t) {
+    if (!t.job || t.job.queued) {
+      return ''
+    }
+    const last = t.messages.findLast(
+      (m) =>
+        m.author !== 'human' &&
+        !['started', 'event', 'convene', 'queued'].includes(m.kind) &&
+        m.at >= t.job.started
+    )
+    if (!last) {
+      return ''
+    }
+    const action = labels[last.kind] || '更新'
+    return `<small>最近进展 · ${esc(last.at.slice(11, 19))}　${role(last.author)} ${esc(action)}${files(t) ? ` · ${files(t)} / ${t.tasks.length} 项有文件` : ''}</small>`
+  }
   function briefing(t) {
     const p = t.progress
-    const running = t.job && t.job.kind === 'drive'
-    const roster = running ? [...new Set(Object.values(p?.active || {}).map((x) => x.role))] : []
+    const running = t.job && !t.job.queued
     const proof = files(t)
-    const activeCall = t.job
-      ? `<small>${t.job.pm ? `PM · ${esc(t.job.pm)}` : esc(t.job.mode)} · <time id="runElapsed" data-started="${esc(t.job.started)}"></time>切换页面后继续</small>`
-      : ''
-    return `<section class="drive-state ${t.job ? 'in-progress' : ''}">
-      <div class="drive-line"><div class="drive-text"><b>${t.job ? '<i class="live"></i>' : ''}${esc(explanation(t))}</b>${activeCall}
-      ${p ? `<small>${role(p.caller)} 发起 · ${p.used} / ${p.limit} 次调用${roster.length ? ` · 正在处理　${roster.map(role).join('、')}` : ''}${proof ? ` · ${proof} 项有文件` : ''}</small>` : ''}
-      </div><div class="drive-actions">${t.job ? btn('meeting-stop', '停止', 'outline', t.job.key, 'stop') : action(t)}
+    const activeCall = t.job?.queued
+      ? `<small>已等 ${duration(t.job.started)} · 本轮尚未调用模型</small>`
+      : running
+        ? `<small>${t.job.pm ? `PM · ${esc(t.job.pm)}` : esc(t.job.mode)} · 本轮 ${duration(t.job.started)} · 切换页面后继续</small>`
+        : ''
+    return `<section class="drive-state ${running ? 'in-progress' : ''}">
+      <div data-drive-service hidden></div>
+      <div class="drive-line"><div class="drive-text"><b>${running ? '<i class="live"></i>' : ''}${esc(explanation(t))}</b>${activeCall}
+      ${p && !t.job?.queued ? `<small>${role(p.caller)} 发起 · ${p.used} / ${p.limit} 次调用${proof && !running ? ` · ${proof} / ${t.tasks.length} 项有文件` : ''}</small>` : ''}
+      ${latest(t)}
+      </div><div class="drive-actions">${t.job ? btn('meeting-stop', t.job.queued ? '取消排队' : '停止', 'outline', t.job.key, 'stop') : action(t)}
       ${proof && tab !== 'tasks' ? btn('tab', '查看产出', 'outline', 'tasks', 'paper') : ''}</div></div>
+      ${waitDetails(t)}
       ${!t.job && p?.options?.length && p.question ? `<div class="drive-suggestions">${p.options.map((s, i) => btn('drive-option', esc(s), 'outline', i)).join('')}</div>` : ''}
     </section>`
   }
   function focusPanel() {
-    const t =
-      db.topics.find((x) => x.progress?.question && x.status !== 'paused') ||
-      db.topics.find((x) => x.job) ||
-      db.topics.find((x) => x.status !== 'paused' && x.tasks.some((v) => !v.done))
-    if (!t || db.project.sample) {
+    if (db.project.sample) {
       return ''
     }
-    return `<section class="drive-state overview-drive"><div class="drive-line">
-      <div class="drive-text"><div class="tags">${badge(t)}<b>${esc(t.title)}</b></div>
-      <small>${esc(explanation(t))}</small></div><div class="drive-actions">${action(t)}
-      ${btn('topic', '查看进展', 'outline', t.id)}</div></div></section>`
+    const activeTopics = db.topics.filter((t) => t.job && !t.job.queued)
+    const waiting = db.schedule.waiting
+      .map((id) => db.topics.find((t) => t.id === id))
+      .filter(Boolean)
+    const attention = db.topics.filter(
+      (t) => !t.job && t.status !== 'paused' && (t.progress?.question || t.error)
+    )
+    const items = [...activeTopics, ...attention, ...waiting]
+    if (!items.length) {
+      const next = db.topics.find(
+        (x) => x.status !== 'paused' && (x.status === 'review' || x.tasks.some((v) => !v.done))
+      )
+      if (!next) {
+        return ''
+      }
+      items.push(next)
+    }
+    const header =
+      activeTopics.length || waiting.length
+        ? `<div class="spread drive-header"><b>正在推进　${activeTopics.length} / ${db.schedule.limit}</b><small>${waiting.length ? `排队 ${waiting.length} 项 · 空位自动接续` : '无排队事项'}</small></div>`
+        : ''
+    const rows = items.slice(0, 5).map(
+      (t) => `<div class="drive-line">
+      <div class="drive-text"><div class="tags">${badge(t)}<b class="drive-title" title="${esc(t.title)}">${esc(t.title)}</b></div>
+      <small>${t.job?.kind === 'drive' && !t.job.queued ? `本轮已用 ${duration(t.job.started)} · ${t.progress.used} / ${t.progress.limit} 次调用` : `${esc(explanation(t))}${t.job ? ` · 已等 ${duration(t.job.started)}` : ''}`}</small>${latest(t)}</div>
+      <div class="drive-actions">${action(t)}${btn('topic', '查看进展', 'outline', t.id)}</div>
+      ${waitDetails(t)}</div>`
+    )
+    return `<section class="drive-state overview-drive"><div data-drive-service hidden></div>${header}${rows.join('')}${items.length > rows.length ? btn('view', `查看其余 ${items.length - rows.length} 项`, 'text', 'pm') : ''}</section>`
   }
   function activity(member) {
     for (const t of db.topics) {
@@ -359,7 +477,7 @@ window.OneiroiDrive = (() => {
       ${db.project.repositories.length ? toggle('grantSource', '允许只读检索仓库，相关代码摘录会发给模型', false) : ''}</div>`
           : ''
       }
-      <small>${cost}</small>`,
+      ${queueHint()}<small>${cost}</small>`,
       first ? '授权并推进' : question ? '答复并继续' : '继续推进',
       async ({ response }) => {
         let v = db.project.teamVersion
@@ -386,7 +504,7 @@ window.OneiroiDrive = (() => {
     modal(
       '给 PM 一个想法',
       `${field('goal', '你想实现什么？', '', 5, '说出目标或约束，PM 会自己找人协作。')}
-       <small>${cost}</small>
+       ${queueHint()}<small>${cost}</small>
        ${btn('manual-topic', '手动分工或关联已有决策', 'text')}`,
       '交给 PM',
       async ({ goal }) => {
@@ -480,10 +598,13 @@ window.OneiroiDrive = (() => {
     topAction,
     action,
     status,
+    explanation,
     badge,
     intro,
     briefing,
     focusPanel,
+    connected,
+    updateClocks,
     activity,
     results,
     taskState,

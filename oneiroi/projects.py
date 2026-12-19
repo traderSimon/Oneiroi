@@ -279,6 +279,8 @@ class Projects:
             if project["autonomy"].get("sources") and data["previous"] != [r["path"] for r in repos]:
                 project["autonomy"]["sources"] = False
                 allocation.history(project, "仓库范围已变化，已关闭自主检索，需重新授权", actor="human")
+                if pid in self.services:
+                    self.services[pid].cancel_waiting("仓库范围已变化，已取消排队。请确认后继续。")
             project.update(repo_fields(repos, data.get("allowCodeSearch")))
             save_json(self.root / pid / "project.json", project)
         return project
@@ -313,6 +315,8 @@ class Projects:
                 p["autonomy"] = rules
                 allocation.history(p, "负责人更新了模型或 PM 调配权限", changed=changed, actor="human")
                 self.persist(p)
+                if pid in self.services:
+                    self.services[pid].cancel_waiting("团队设置已变化，已取消排队。请按新设置继续。")
             return p
 
     def pm_candidate(self, pid, version, changes, topics, source, job=None):

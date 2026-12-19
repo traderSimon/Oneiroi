@@ -108,6 +108,7 @@ async function refresh(force = false) {
     if (serial !== requestSerial) {
       return
     }
+    window.OneiroiDrive.connected()
     const raw = JSON.stringify(next)
     if (!force && (raw === snapshot || $('#dialog').open)) {
       return
@@ -200,7 +201,7 @@ function render() {
               ? btn('publish', '发布决策', 'primary', '', 'done')
               : btn(
                   'meeting',
-                  t.job ? '进行中' : '单次会议',
+                  t.job?.queued ? '排队中' : t.job ? '进行中' : '单次会议',
                   'outline',
                   '',
                   'play',
@@ -217,6 +218,7 @@ function meeting(t) {
     votes = reviewers(t),
     blocked = votes.filter((r) => r.verdict === 'change').length
   const d = t.status === 'decided' ? t.decisions.at(-1) : null
+  const unassigned = !t.reviewers.length
   const history = t.messages.filter(
     (m) => m.version === v && m.kind !== 'event' && m.kind !== 'plan'
   )
@@ -234,7 +236,7 @@ function meeting(t) {
       .join('')}</div>
     ${
       tab === 'chat'
-        ? `<div class="callout ${d ? 'green' : ''}"><h3>${icon(d ? 'done' : 'pm')}${d ? '当前决策' : 'PM 提案'}</h3><p>${esc(d?.conclusion || t.summary)}</p></div>
+        ? `<div class="callout ${d ? 'green' : ''}"><h3>${icon(d ? 'done' : 'pm')}${d ? '当前决策' : unassigned ? '项目目标' : 'PM 提案'}</h3><p>${esc(d?.conclusion || t.summary)}</p></div>
     <div class="stream">${history.map(entry).join('') || '<p class="intro">暂无回复。成员的评审、分歧和交付记录会出现在这里。</p>'}</div>
     <form class="composer" id="compose"><textarea id="body" maxlength="6000" required placeholder="补充背景、报告影响，或向成员提问…" aria-label="讨论内容"></textarea>
     <div class="spread"><div class="row"><select id="target" aria-label="收件人"><option value="all">@ 全体成员</option>${roleOptions('')}</select><small>仅留言。需要答复请用「团队消息」</small></div><button class="primary">${icon('send')}发送</button></div></form>`
@@ -243,12 +245,13 @@ function meeting(t) {
           : versions(t)
     }
     </div>
-    <aside class="rail"><section><div class="spread"><h3>领域评审</h3><small>${votes.length} / ${t.reviewers.length} 已回复</small></div>
+    <aside class="rail"><section><div class="spread"><h3>领域评审</h3><small>${unassigned ? '尚未邀请' : `${votes.length} / ${t.reviewers.length} 已回复`}</small></div>
     ${t.reviewers.map((r) => `<div class="person">${avatar(r)}${role(r)}${t.reviews[r] ? tag(t.reviews[r].verdict) : tag('', '待回应')}</div>`).join('')}
-    ${t.status === 'review' ? `<div class="spread"><small>${blocked ? `${blocked} 项修改意见` : t.canPublish ? '满足发布条件' : '等待领域确认'}</small>${btn('review', '代录意见', 'text', '', '', !!t.job)}</div>` : ''}
+    ${t.status === 'review' && !unassigned ? `<div class="spread"><small>${blocked ? `${blocked} 项修改意见` : t.canPublish ? '满足发布条件' : '等待领域确认'}</small>${btn('review', '代录意见', 'text', '', '', !!t.job)}</div>` : ''}
     </section>
     ${t.walkthrough && v === 1 && t.status === 'review' ? `<section><h3>试一试</h3><div><p class="muted">让 PM 采纳异议，调整方案后再请三位成员复核。</p></div>${btn('walkthrough', '体验第二轮评审 →', 'wide outline', '', '', !!t.job)}<small>使用预置示例，不消耗模型额度</small></section>` : ''}
     <section><div class="spread"><h3>任务分工</h3>${btn('tab', '查看全部', 'text', 'tasks')}</div>
+    ${unassigned ? '<small>等待 PM 确认任务和负责人。</small>' : ''}
     ${t.tasks.map((x) => `<div class="task ${x.done ? 'done' : ''}">${icon(x.done ? 'done' : 'todo')}<p>${esc(x.title)}</p><small>${role(x.owner)}</small></div>`).join('')}
     </section>
     ${t.depends.length ? `<section><h3>依赖决策</h3>${t.depends.map((id) => btn('topic', esc(db.topics.find((x) => x.id === id)?.title), 'text', id, 'book')).join('')}</section>` : ''}
@@ -260,6 +263,9 @@ function entry(m) {
   return `<div class="entry">${avatar(m.author)}<div class="grow"><div class="tags"><b>${role(m.author)}</b>${m.to !== 'all' ? `<small>→ ${role(m.to)}</small>` : ''}${labels[m.kind] ? tag(m.kind) : ''}${m.profile ? `<small class="agent-setting">${esc(m.profile)}</small>` : ''}<time>${stamp(m)}</time></div><p>${esc(m.body)}</p></div></div>`
 }
 function taskCards(t, global = false) {
+  if (!global && !t.tasks.length) {
+    return '<p class="intro">PM 尚未分工，确定任务后会显示在这里。</p>'
+  }
   return t.tasks
     .map(
       (x) => `<div class="card">
@@ -306,6 +312,7 @@ function followup() {
     需要你判断: [],
     暂停与异常: [],
     正在进行: [],
+    排队中: [],
     尚有分歧: [],
     等待评审: [],
     可以发布: [],
@@ -320,13 +327,13 @@ function followup() {
     if (t.status === 'paused') {
       reason = esc(t.pauseReason)
     } else if (t.job) {
-      group = '正在进行'
-      reason = esc(t.job.stage)
+      group = t.job.queued ? '排队中' : '正在进行'
+      reason = esc(window.OneiroiDrive.explanation(t))
     } else if (t.progress?.question) {
       group = '需要你判断'
       reason = esc(t.progress.question)
     } else if (t.error) {
-      reason = esc(t.error)
+      reason = esc(window.OneiroiDrive.explanation(t))
     } else if (t.status === 'decided') {
       if (!pending.length) {
         continue
@@ -335,6 +342,9 @@ function followup() {
       reason = pending
         .map((x) => `${role(x.owner)} · ${window.OneiroiDrive.taskState(t, x)} · ${esc(x.title)}`)
         .join('\n')
+    } else if (!t.reviewers.length) {
+      group = '等待评审'
+      reason = '等待 PM 确认分工和评审人'
     } else if (objections.length) {
       group = '尚有分歧'
       reason = objections.map((k) => `${role(k)} · ${esc(t.reviews[k].reason)}`).join('\n')
@@ -418,18 +428,18 @@ function proposalForm(t) {
     .map(
       (r) =>
         `<label class="option"><input type="checkbox" name="reviewers" value="${esc(r)}" ${
-          (
-            t?.reviewers ||
-            Object.keys(db.roles)
-              .filter((key) => key !== 'pm')
-              .slice(-2)
+          (t?.reviewers?.length
+            ? t.reviewers
+            : Object.keys(db.roles)
+                .filter((key) => key !== 'pm')
+                .slice(-2)
           ).includes(r)
             ? 'checked'
             : ''
         }>${role(r)}</label>`
     )
     .join('')}
-    <label>任务与负责人</label><div id="taskrows">${(t?.tasks || [{}]).map(taskRow).join('')}</div>${btn('addTask', '添加任务', 'text', '', 'plus')}`
+    <label>任务与负责人</label><div id="taskrows">${(t?.tasks?.length ? t.tasks : [{}]).map(taskRow).join('')}</div>${btn('addTask', '添加任务', 'text', '', 'plus')}`
 }
 function modes() {
   return `<option value="manual">仅本地协作，不调用模型</option>${Object.entries(db.modes)
@@ -834,11 +844,13 @@ function organization(overview) {
       const live = oversight.find((t) => t.job && t.job.kind !== 'drive')
       const pendingWork = tasks.find((entry) => entry.attempts?.length)
       const followUp =
-        oversight.find((x) => x.progress?.question && x.status !== 'paused') || oversight[0]
+        oversight.find((x) => x.progress?.question && x.status !== 'paused') ||
+        oversight.find((x) => x.job && !x.job.queued) ||
+        oversight[0]
       const status =
         activity || live
           ? tag('agree', '运行中')
-          : followUp && !followUp.job
+          : followUp && (!followUp.job || followUp.job.queued)
             ? window.OneiroiDrive.badge(followUp)
             : pendingWork && !pendingWork.topic.job
               ? tag('sample', window.OneiroiDrive.taskState(pendingWork.topic, pendingWork))
