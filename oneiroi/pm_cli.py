@@ -252,7 +252,8 @@ def consume(proc, mode, note, cancel, seconds=TIMEOUT, *, staffing=False):
             if "reconnecting" in line.lower():
                 note("reconnect", "连接中断，Codex 正在重连")
         elif kind in ("item.started", "item.completed") and not staffing and isinstance(event.get("item"), dict) and event["item"].get("type") in ("command_execution", "file_change"):
-            note("edit" if event["item"]["type"] == "file_change" else "shell", "")
+            note("edit" if event["item"]["type"] == "file_change" else "shell",
+                 "done" if kind == "item.completed" else "start")
         elif kind == "item.completed":
             item = event.get("item")
             if (

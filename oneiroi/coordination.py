@@ -90,7 +90,7 @@ class Coordination:
                 check(project["teamVersion"] == self.version, "团队设置已变化，已保留当前进度，请按新设置继续")
                 yield topics, topic
 
-    def call(self, role, label, fn, *args):
+    def call(self, role, label, fn, *args, assignment=None):
         token = uuid4().hex
         with self.active() as (_, t):
             p = t["progress"]
@@ -100,12 +100,28 @@ class Coordination:
             p["active"][token] = dict(role=role, stage=label, at=now(),
                                       profile=profiles.profile(ACTIVE.get(), role))
             t["job"]["stage"] = label
-        def milestone(event, _):
+        def milestone(event, detail):
             if event not in ("waiting", "turn", "response", "reconnect", "shell", "edit"):
                 return
             with self.active() as (_, topic):
                 entry = topic["progress"]["active"][token]
-                entry.update(signal=event, signalAt=now())
+                at = now()
+                entry.update(signal=event, signalAt=at)
+                targets = [entry]
+                if assignment:
+                    task = next(x for x in topic["tasks"] if x["id"] == assignment[0])
+                    record = task["attempts"][-1]
+                    check(current(topic) and not task["done"] and record["id"] == assignment[1]
+                          and record["state"] == "working" and record["owner"] == role,
+                          "任务已被替代")
+                    if event in ("turn", "shell", "edit"):
+                        record.setdefault("executed", at)
+                    targets.append(record)
+                if event in ("shell", "edit") and detail == "done":
+                    entry["signal"] = event + "Done"
+                    counter = "operations" if event == "shell" else "edits"
+                    for target in targets:
+                        target[counter] = target.get(counter, 0) + 1
                 if event == "reconnect":
                     entry["reconnects"] = entry.get("reconnects", 0) + 1
         signal = agents.MILESTONE.set(milestone)
@@ -152,9 +168,9 @@ class Coordination:
             if errors:
                 raise errors[0]
 
-    def confer(self, caller, targets, agenda):
+    def confer(self, caller, targets, agenda, *, during_work=False):
         seats = participants(targets, caller, 1)
-        _, brief = self.snapshot("consulting", f"{caller} 召集短会")
+        _, brief = self.snapshot("working" if during_work else "consulting", f"{caller} 召集短会")
         with self.active() as (_, t):
             team_note(t, caller, "邀请 " + "、".join(seats) + " · " + agenda, "consult")
         def respond(seat):
@@ -272,7 +288,7 @@ class Coordination:
         seats = participants(result.get("to"), role, 1)
         if result["action"] == "meet":
             check(len(seats) > 1, "短会至少要有两名同事，单人可直接提问")
-            return self.confer(role, seats, body)
+            return self.confer(role, seats, body, during_work=True)
         check(len(seats) == 1, "日常消息请指定一位同事")
         recipient = seats[0]
         with self.active() as (_, t):
@@ -307,7 +323,7 @@ class Coordination:
             task.setdefault("attempts", []).append(
                 dict(id=attempt, owner=role, version=topic["version"], started=now(),
                      profile=profiles.title(config), state="working"))
-            team_note(topic, role, "开始处理「" + task["title"] + "」", "started")
+            team_note(topic, "pm", "已分派「" + task["title"] + "」", "assigned", role)
         workspace = nullcontext()
         if self.snapshot_space:
             name = branches.branch_name(self.pid, role, t["id"], x["id"], attempt)
@@ -361,7 +377,7 @@ class Coordination:
         if space:
             brief.update(kind=x.get("kind", "按实际任务判断"), branch=space.branch)
             local["已载入的提交"] = space.inherited
-            self.stage(task_id, attempt, f"{role} · 正在处理分支任务")
+            self.stage(task_id, attempt, f"{role} · 正在处理分支任务", processing=now())
         if x.get("attempts"):
             previous = next((a["file"]["content"] for a in reversed(x["attempts"]) if a.get("file")), "")
             local["上次成果"] = previous[:16000]
@@ -379,7 +395,8 @@ class Coordination:
             local["允许的操作"] = allowed
             local["最近同事消息"] = self.mail.recent(role)
             label = f"{role} · 在独立分支上工作" if space else f"{role} 正在产出成果"
-            result = self.call(role, label, deliverables.produce, role, brief, local)
+            result = self.call(role, label, deliverables.produce, role, brief, local,
+                               assignment=(task_id, attempt))
             choice = result.get("action")
             check(choice in allowed, "本轮不支持该操作，请按授权范围完成任务")
             if choice in ("deliver", "blocked"):

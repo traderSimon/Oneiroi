@@ -19,6 +19,7 @@ Object.assign(paths, {
     'M6 4v11a4 4 0 1 0 4 4m-4 0a4 4 0 0 1 4-4h4a4 4 0 0 0 4-4V8M21 5a3 3 0 1 1-6 0 3 3 0 1 1 6 0',
   pm: 'M6 4h12a2 2 0 0 1 2 2v11H9l-5 4V6a2 2 0 0 1 2-2M8 9h8M8 12h5'
 })
+const macKeys = /Mac|iPhone|iPad/.test(navigator.userAgent)
 const countTasks = () =>
   db.topics.reduce(
     (n, t) => n + (t.status === 'decided' ? t.tasks.filter((x) => !x.done).length : 0),
@@ -115,16 +116,27 @@ function renderSidebar() {
       k
     )
   const duplicate = db.projects.filter((p) => p.title === db.project.title).length > 1
-  const projectName = (p) =>
-    esc(p.title) +
-    (db.projects.filter((x) => x.title === p.title).length > 1 ? ` · ${esc(p.id.slice(-5))}` : '')
+  const projectName = (p, compact = false) => {
+    const same = db.projects.filter((x) => x.title === p.title)
+    if (same.length < 2) {
+      return esc(p.title)
+    }
+    const when = p.created?.slice(5, 16).replace('T', ' ')
+    const label =
+      when && same.filter((x) => x.created?.slice(0, 16) === p.created.slice(0, 16)).length === 1
+        ? when
+        : p.id.slice(-5)
+    return compact
+      ? `<span>${esc(p.title)}</span><small>${esc(label)}</small>`
+      : `${esc(p.title)} · ${esc(label)}`
+  }
   const pendingReplies = db.mail.items.filter((m) => m.state === 'waiting').length
   $('#sidebar').innerHTML =
     `<div class="brand"><img src="/mark.svg" alt="">Oneiroi${btn('staff-pane', '<span class="sr">收起侧栏</span>', 'pane-button', '', 'pane')}</div>
   ${btn('createProject', '新建团队', `nav new-team ${view === 'staff' && !intake ? 'active' : ''}`, '', 'pen')}
   ${jobs.length ? `<div class="sidehead">组队对话</div><div class="draft-list">${jobs.map((j) => btn('staff-resume', `<span>${esc(j.title)}</span><small class="job-${j.state}">${jobLabels[j.state]}</small>`, `nav recent ${intake?.id === j.id && view === 'staff' ? 'active' : ''}`, j.id, 'pm')).join('')}</div>` : ''}
   <div class="sidehead">项目空间</div>
-  <div class="project-switch">${icon('folder')}<span>${duplicate ? projectName(db.project) : esc(db.project.title)}</span>${db.project.sample ? '<small>示例</small>' : ''}${icon('down')}
+  <div class="project-switch">${icon('folder')}${duplicate ? projectName(db.project, true) : `<span>${esc(db.project.title)}</span>`}${db.project.sample ? '<small>示例</small>' : ''}${icon('down')}
   <select id="pick" aria-label="切换项目"><option disabled value="" selected>切换项目</option>${db.projects.map((p) => `<option value="${esc(p.id)}">${projectName(p)}${p.sample ? ' · 示例' : ''}${p.id === projectId ? ' ✓' : ''}</option>`).join('')}</select></div>
   <nav>${nav('org', '团队总览')}${nav('team', '成员与身份', db.project.members.length)}${nav('inbox', '团队消息', pendingReplies || '')}${nav('pm', 'PM 跟进', db.topics.filter((t) => (t.progress?.question || t.error) && t.status !== 'paused').length || '')}${nav('tasks', '任务看板', countTasks() || '')}${nav('book', '知识库')}</nav>
   <div class="sidehead spread">议题与会议${btn('new', window.OneiroiDrive.auto() ? '<span class="sr">提个想法</span>' : '<span class="sr">新建议题</span>', '', '', 'plus')}</div>
@@ -149,9 +161,18 @@ function leaveIntake() {
 }
 async function intakeLanding() {
   const id = localStorage.getItem(activeIntake)
+  const restore = !localStorage.getItem('oneiroi.project')
+  const latest = db.projects.find((p) => p.id !== 'demo')
   const waiting =
     db.intakes.find((j) => j.id === id) ||
-    (!localStorage.getItem('oneiroi.project') && db.intakes[0])
+    (restore &&
+      !id &&
+      db.intakes.find(
+        (j) =>
+          isBusy(j) ||
+          (['question', 'ready'].includes(j.state) &&
+            (!latest || j.updated > Date.parse(latest.created)))
+      ))
   if (waiting || id) {
     try {
       intake = await intakeRequest({ op: 'read', id: waiting?.id || id })
@@ -171,7 +192,11 @@ async function intakeLanding() {
       localStorage.removeItem(activeIntake)
     }
   }
-  if (projectId === 'demo' && !localStorage.getItem('oneiroi.project')) {
+  if (projectId === 'demo' && restore) {
+    if (latest) {
+      await switchProject(latest.id)
+      return
+    }
     view = 'staff'
   }
 }
@@ -231,7 +256,7 @@ function composeProject() {
     ${d.repo ? `<div class="repo-chip">${btn('staff-repo', `<span>${esc(d.repos.length > 1 ? `${d.repos.length} 个仓库` : basename(d.repo))}</span>`, '', '', 'folder')}${btn('staff-unrepo', '<span class="sr">移除仓库</span>', '', '', 'close')}</div>${btn('staff-cite', d.repos.length > 1 ? '跨仓检索' : '检索代码', 'quiet', '', 'search')}` : btn('staff-repo', '添加仓库', 'quiet', '', 'folder')}
     </div>
     <div class="row send-group">
-      <label class="bare-select"><span>${engineNames[d.mode]}</span>${icon('down')}<select id="staffMode" aria-label="组队方式">${Object.entries(
+      <label class="bare-select"><span>${d.mode === 'codex' ? '引擎 · Codex' : engineNames[d.mode]}</span>${icon('down')}<select id="staffMode" aria-label="组队方式">${Object.entries(
         engineNames
       )
         .map(
@@ -239,12 +264,13 @@ function composeProject() {
             `<option value="${k}" ${d.mode === k ? 'selected' : ''} ${k !== 'manual' && !db.modes[k] ? 'disabled' : ''}>${v}${k !== 'manual' && !db.modes[k] ? ' · 未安装' : ''}</option>`
         )
         .join('')}</select></label>
-      <button id="startStaff" type="submit" class="round-send" aria-label="${model ? '让 PM 组队' : '手动分工'}" title="发送 ⌘ Enter" ${d.brief.trim() ? '' : 'disabled'}>${icon('arrow')}</button>
+      <button id="startStaff" type="submit" class="round-send" aria-label="${model ? '让 PM 组队' : '手动分工'}" title="发送 ${macKeys ? '⌘' : 'Ctrl+'} Enter" ${d.brief.trim() ? '' : 'disabled'}>${icon('arrow')}</button>
     </div></div>
     ${d.mode === 'codex' ? window.OneiroiChoices.controls('pm', d.pmProfile, 'draft') : ''}
   </form>
+  ${d.repo && d.mode === 'codex' ? window.OneiroiDesk.intakeMode(d) : ''}
   <div class="preferences">${model ? `<label class="toggle"><input id="direct" type="checkbox" ${d.auto ? 'checked' : ''}><i></i>自动建队</label>${d.mode === 'codex' ? window.OneiroiDrive.toggle('automatic', 'PM 自主推进', d.autonomy.autopilot) : ''}<span id="directHelp">${d.auto ? (d.autonomy.autopilot && d.mode === 'codex' ? '建队后自动协作 · 最多 24 次调用' : 'PM 有疑问时会先问你') : '先看分工，确认后再建队'}</span>` : '<span>手动设置岗位和交付内容，不调用模型。</span>'}
-  <span class="keyhint">⌘ ↵ 发送</span></div>
+  <span class="keyhint">${macKeys ? '⌘' : 'Ctrl+'} ↵ 发送</span></div>
   ${d.repo ? `<div class="privacy">${icon('info')}<span>${model ? 'PM 将收到项目说明、仓库名和目录概览。' : '手动组队。'}${d.references.length ? '已选摘录会供 PM 和后续会议使用。' : ''}${d.allowCodeSearch ? '已允许 MCP 成员检索代码。' : '成员的 MCP 代码检索已关闭。'}${d.mode === 'codex' && d.autonomy.branches ? `已开启分支开发。${window.OneiroiGit.notice}` : ''}</span></div>` : ''}
   <div class="ideas">${examples.map(([ico, name], n) => btn('staff-example', name, 'idea', n, ico)).join('')}</div>
   <div class="inlineError" role="alert" hidden></div>
@@ -726,6 +752,9 @@ document.addEventListener('change', (e) => {
         draft.autonomy.sources = false
         draft.autonomy.branches = false
       }
+      renderIntake()
+      $('#automatic')?.focus({ preventScroll: true })
+      return
     }
     $('#directHelp').textContent = draft.auto
       ? draft.mode === 'codex' && draft.autonomy.autopilot

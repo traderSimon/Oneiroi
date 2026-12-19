@@ -24,6 +24,7 @@ from remote_git import Imports
 
 ROOT = Path(__file__).resolve().parent
 ASSETS = {"/guide": ("guide.html","text/html"), "/": ("index.html", "text/html"), "/style.css": ("style.css", "text/css"),
+          "/desk.js": ("desk.js", "application/javascript"), "/desk.css": ("desk.css", "text/css"),
           "/branches.js": ("branches.js", "application/javascript"),
           "/drive.js": ("drive.js", "application/javascript"), "/drive.css": ("drive.css","text/css"),
           "/choices.js": ("choices.js", "application/javascript"), "/choices.css": ("choices.css","text/css"),

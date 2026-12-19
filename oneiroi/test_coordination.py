@@ -262,11 +262,35 @@ class CoordinationBoundaries(unittest.TestCase):
         self.assertEqual(restored["progress"]["used"], 0)
         self.assertEqual(restored["progress"]["phase"], "stopped")
 
+    def test_work_signals_belong_to_actual_executor_and_count_only_completions(self):
+        self.publish()
+        flow = self.flow()
+        def output(role, task, ctx):
+            notify = agents.MILESTONE.get()
+            notify("waiting", "")
+            self.assertNotIn("executed", self.board.read()[0]["tasks"][0]["attempts"][0])
+            notify("turn", "")
+            notify("shell", "start")
+            notify("shell", "done")
+            notify("edit", "done")
+            notify("reconnect", "")
+            return dict(action="blocked", reason="需要复核")
+        with patch("deliverables.produce", output):
+            flow.run()
+        topic = self.board.read()[0]
+        record = topic["tasks"][0]["attempts"][0]
+        self.assertEqual((record["operations"], record["edits"]), (1, 1))
+        self.assertTrue(record["started"] <= record["executed"] <= record["returned"])
+        self.assertFalse(topic["progress"]["active"])
+
     def test_progress_exposes_only_known_public_events_and_returns_only_final_output(self):
         events = [
             {"type": "thread.started", "thread_id": "not-public"},
             {"type": "turn.started"},
             {"type": "error", "message": "Reconnecting not-public"},
+            {"type": "item.started", "item": {"type": "command_execution", "command": "not-public"}},
+            {"type": "item.completed", "item": {"type": "command_execution", "output": "not-public"}},
+            {"type": "item.completed", "item": {"type": "file_change", "path": "not-public"}},
             {"type": "item.completed", "item": {"type": "reasoning", "text": "not-public"}},
             {"type": "item.completed", "item": {"type": "agent_message", "text": "result"}},
         ]
@@ -275,5 +299,7 @@ class CoordinationBoundaries(unittest.TestCase):
                                "\n".join(json.dumps(x) for x in events)], stdout=subprocess.PIPE) as child:
             answer, _ = consume(child, "codex", lambda event, note: notices.append((event, note)), Event(), 5)
         self.assertEqual(answer, "result")
-        self.assertEqual([event for event, _ in notices], ["waiting", "turn", "reconnect", "response"])
+        self.assertEqual([event for event, _ in notices],
+                         ["waiting", "turn", "reconnect", "shell", "shell", "edit", "response"])
+        self.assertEqual(notices[3:6], [("shell", "start"), ("shell", "done"), ("edit", "done")])
         self.assertNotIn("not-public", repr(notices))

@@ -67,7 +67,7 @@ window.OneiroiChoices = (() => {
       : '此型号暂不支持持续模式'
     return `<div class="run-choice" data-key="${esc(key)}" data-scope="${scope}" data-last="${esc(base)}">
       <div class="run-line">
-      ${scope === 'draft' || scope === 'followup' ? '<span class="run-pm">PM</span>' : ''}
+      ${scope === 'draft' || scope === 'followup' ? '<span class="run-pm">PM 模型</span>' : ''}
       <label class="bare-select run-model"><span>${esc(current)}</span>${icon('down')}<select data-run="model" aria-label="${esc(user)} 模型">
       ${!m ? option(v.model, `${current} · 不可用`, v.model) : ''}
       ${optionsForMember.map((x) => option(x.id, x.name, v.model)).join('')}</select></label>

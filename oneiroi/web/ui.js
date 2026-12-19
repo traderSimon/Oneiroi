@@ -268,10 +268,10 @@ function taskCards(t, global = false) {
   }
   return t.tasks
     .map(
-      (x) => `<div class="card">
+      (x) => `<div class="card task-receipt" id="task-${esc(t.id)}-${esc(x.id)}">
     <div class="spread"><div class="row">${avatar(x.owner)}<b>${role(x.owner)}</b>${tag(t.status === 'decided' && x.done ? 'agree' : '', window.OneiroiDrive.taskState(t, x))}</div>
     ${!t.job && !x.done && t.status === 'decided' ? btn('complete', '登记交付', 'outline', `${t.id}/${x.id}`) : ''}</div>
-    <p>${esc(x.title)}</p>${x.kind || x.after?.length ? `<small>${esc(x.id)} · ${{ code: '代码实现', test: '独立复测', report: '说明' }[x.kind] || '交付'}${x.after?.length ? ` · 依赖 ${x.after.map((n) => esc(`v${x.version}-${n}`)).join('、')}` : ''}</small>` : ''}${window.OneiroiDrive.results(t, x)}${x.evidence && !x.attempts?.at(-1)?.git ? `<small>交付证据 · ${esc(x.evidence)}</small>` : ''}
+    <p>${esc(x.title)}</p>${window.OneiroiDesk.task(t, x)}${window.OneiroiDrive.results(t, x)}${x.evidence && !x.attempts?.at(-1)?.git ? `<small>交付证据 · ${esc(x.evidence)}</small>` : ''}
     ${global ? btn('topic', `${esc(t.title)} ↗`, 'text', t.id) : ''}</div>`
     )
     .join('')
@@ -540,6 +540,9 @@ async function handle(a, id, el) {
   ) {
     return projectAction(a, id, el)
   }
+  if (a.startsWith('desk-')) {
+    return window.OneiroiDesk.handle(a, id, el)
+  }
   if (a.startsWith('drive-')) {
     return window.OneiroiDrive.handle(a, id)
   }
@@ -596,7 +599,7 @@ async function handle(a, id, el) {
       const fromBook = view === 'book'
       active = id
       view = 'room'
-      tab = fromBook ? 'history' : 'chat'
+      tab = fromBook ? 'history' : window.OneiroiDesk.defaultTab(current())
     }
     if (a === 'tab') {
       tab = id
@@ -846,6 +849,7 @@ function organization(overview) {
       const activity = window.OneiroiDrive.activity(m.id)
       const live = oversight.find((t) => t.job && t.job.kind !== 'drive')
       const pendingWork = tasks.find((entry) => entry.attempts?.length)
+      const waiting = window.OneiroiDesk.memberWait(tasks)
       const followUp =
         oversight.find((x) => x.progress?.question && x.status !== 'paused') ||
         oversight.find((x) => x.job && !x.job.queued) ||
@@ -861,17 +865,20 @@ function organization(overview) {
                 ? tag('change', m.id === 'pm' ? '待协调' : '有异议')
                 : reviews.length
                   ? tag('sample', '待评审')
-                  : tasks.length
-                    ? tag('agree', '有任务')
-                    : followUp
-                      ? tag('sample', '团队协作中')
-                      : tag('', '暂无待办')
+                  : waiting
+                    ? tag('sample', '等待同事')
+                    : tasks.length
+                      ? tag('agree', '有任务')
+                      : followUp
+                        ? tag('sample', '团队协作中')
+                        : tag('', '暂无待办')
       const headline =
         activity ||
         live?.job.stage ||
         followUp?.title ||
         objections[0]?.title ||
         reviews[0]?.title ||
+        waiting ||
         tasks[0]?.title ||
         '暂无当前事项'
       return `<button class="employee" data-a="person" data-id="${esc(m.id)}"><div class="spread"><div class="row">${avatar(m.id)}<div><b>${esc(m.id)}</b><small>${esc(m.role)}</small></div></div>${status}</div><div class="member-explain"><p>${esc(m.scope)}</p>${db.modes.codex ? `<small class="model-tag">${window.OneiroiChoices.label(p.profiles[m.id])}${m.id !== 'pm' && !p.profiles[m.id].managed ? icon('pin') : ''}</small>` : ''}</div>
@@ -883,7 +890,7 @@ function organization(overview) {
     <h1>${overview ? esc(p.title) : '团队成员'}</h1>
     ${p.title === p.brief ? '' : window.OneiroiDrive.intro(p.brief)}
     ${window.OneiroiRepos.displayRepos(p)}
-    ${overview ? window.OneiroiDrive.focusPanel() : ''}
+    ${overview && !p.sample ? window.OneiroiDesk.overview() : ''}
     ${
       overview
         ? `<div class="metrics">
