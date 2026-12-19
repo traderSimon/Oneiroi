@@ -16,7 +16,7 @@ import branches
 import profiles
 import code_search
 import deliverables
-from board import required, check, find
+from board import required, check, find, active_task, latest_attempt, verification_record, same_version
 from projects import Projects, inspect_repo, inspect_repositories, paths_for, validate
 from roster import HOME, ROLES
 from staffing import Staffing
@@ -57,7 +57,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", mime + "; charset=utf-8")
         self.send_header("Content-Length", str(len(content)))
         self.send_header("Cache-Control", "no-store")
-        self.send_header("X-Oneiroi-Version", "0.5.0")
+        self.send_header("X-Oneiroi-Version", "0.6.0")
         self.send_header("X-Content-Type-Options", "nosniff")
         embedded = self.path == "/native"
         self.send_header("Cross-Origin-Resource-Policy", "cross-origin" if embedded else "same-origin")
@@ -219,6 +219,16 @@ class Handler(BaseHTTPRequestHandler):
                 if op == "member_context":
                     return self.send(registry.member_context(pid, data))
                 return self.send(registry.member_briefing(pid, data))
+            if op == "verification_preview":
+                check(not self.member and data.get("actor") == "human", "仅项目负责人可导入复测回执")
+                with registry.lock:
+                    board = registry.board(pid)
+                    topic = find(board.read(metadata_only=True), data.get("id"))
+                    check(not topic["job"] and same_version(topic, data), "任务已变化，请重新打开")
+                    task = active_task(pid, topic, data)
+                    attempt = latest_attempt(task, data)
+                    proof = verification_record(pid, topic, task, attempt, data.get("report"))
+                return self.send(proof)
             if op in ("team_state", "team_adjust"):
                 check(self.member == "pm", "仅本团队 PM 的身份可以调配")
                 if op == "team_state":
@@ -267,6 +277,16 @@ class Handler(BaseHTTPRequestHandler):
                     result = service.start(data)
                 elif op == "meeting_stop":
                     result = service.stop(data)
+                elif op == "complete" and data.get("resume") is True:
+                    check(not self.member and data.get("actor") == "human", "仅负责人可授权继续")
+                    project = registry.load(pid)
+                    check(project["teamVersion"] == data.get("teamVersion") and project["autonomy"]["autopilot"],
+                          "团队配置或权限已变化，请重新核对")
+                    result = service.board.act(data)
+                    topic = find(service.board.read(metadata_only=True), result)
+                    if any(not x["done"] and all(topic["tasks"][n - 1]["done"] for n in x.get("after", []))
+                           and (x.get("attempts") or [{}])[-1].get("state") != "claimed" for x in topic["tasks"]):
+                        registry.begin(pid, result, topic["version"], "human", "已补充交付证据，沿原分工继续", kickoff=True)
                 else:
                     result = service.board.act(data)
                     if op in ("pause", "revise"):

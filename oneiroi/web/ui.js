@@ -280,6 +280,7 @@ function taskCards(t, global = false) {
     <div class="spread"><div class="row">${avatar(x.owner)}<b>${role(x.owner)}</b>${tag(t.status === 'decided' && x.done ? 'agree' : '', window.OneiroiDrive.taskState(t, x))}</div>
     ${!t.job && !x.done && t.status === 'decided' && (x.after || []).every((n) => t.tasks[n - 1].done) ? btn('complete', '登记交付', 'outline', `${t.id}/${x.id}`) : ''}</div>
     <p>${esc(x.title)}</p>${window.OneiroiDesk.task(t, x)}${window.OneiroiDrive.results(t, x)}${x.evidence && !x.attempts?.at(-1)?.git ? `<small>交付证据 · ${esc(x.evidence)}</small>` : ''}
+    ${x.evidence && x.attempts?.at(-1)?.git && x.deliveredBy === 'human' ? `<p class="manual-proof">负责人登记 · ${esc(x.evidence)}</p>` : ''}
     ${global ? btn('topic', `${esc(t.title)} ↗`, 'text', t.id) : ''}</div>`
     )
     .join('')
@@ -739,17 +740,9 @@ async function handle(a, id, el) {
   }
   if (a === 'complete') {
     const [key, task] = id.split('/')
-    const topic = db.topics.find((x) => x.id === key)
-    return modal(
-      '登记交付',
-      field('evidence', '结果与验证证据', '', 4, '提交编号、验证命令、测试结果或文档路径…'),
-      '确认已交付',
-      (f) =>
-        act(
-          'complete',
-          { task, attempt: topic.tasks.find((x) => x.id === task)?.attempts?.at(-1)?.id, ...f },
-          topic
-        )
+    return window.OneiroiDesk.complete(
+      db.topics.find((x) => x.id === key),
+      task
     )
   }
   if (a === 'meeting') {

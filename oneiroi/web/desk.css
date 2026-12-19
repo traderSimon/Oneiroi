@@ -1,4 +1,37 @@
 /* Team work and handoffs */
+.manual-proof {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.receipt-bases {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.receipt-bases code {
+  padding: 4px 6px;
+  border-radius: 6px;
+  background: var(--light);
+  overflow-wrap: anywhere;
+}
+#receiptStatus,
+.continue-work small {
+  display: block;
+  margin-top: 8px;
+  line-height: 1.6;
+}
+.continue-work {
+  margin: 14px 0 6px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+}
+#dialog .continue-work label {
+  font-weight: 500;
+  display: flex;
+  gap: 8px;
+  margin: 0;
+  align-items: center;
+}
 .repo-branch {
   display: flex;
   gap: 12px;

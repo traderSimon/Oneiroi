@@ -179,7 +179,7 @@ window.OneiroiDrive = (() => {
         .every((x) => x.attempts?.at(-1)?.state === 'external')
     ) {
       return git()
-        ? '仍有任务缺少验证证据。可让成员在分支中接着处理，保留原记录。'
+        ? '已有成果待核验。可补充外部证据，或让成员在分支上重新处理。'
         : '已提交材料。可开启分支开发继续处理，或接入外部执行端。'
     }
     if (t.progress?.phase === 'blocked') {
@@ -214,9 +214,26 @@ window.OneiroiDrive = (() => {
       resume && !t.job && !git() && db.project.repositories.length && db.modes.codex
         ? btn('git-hub', '开启分支开发', 'outline', '', 'branch')
         : ''
+    const external =
+      !t.job &&
+      t.status === 'decided' &&
+      t.tasks.find(
+        (x) =>
+          !x.done &&
+          x.attempts?.at(-1)?.state === 'external' &&
+          x.attempts.at(-1).git?.commits?.length &&
+          (x.after || []).every((n) => t.tasks[n - 1].done)
+      )
+    const verify = external
+      ? btn('complete', '补充核验', 'primary', `${t.id}/${external.id}`, 'done')
+      : ''
     if (!canStart(t)) {
-      return enable
+      return verify + enable
     }
+    if (external) {
+      return verify + enable + btn('drive-start', '让成员重试', 'outline', t.id)
+    }
+
     const title = t.progress?.question
       ? '答复 PM'
       : resume && git()

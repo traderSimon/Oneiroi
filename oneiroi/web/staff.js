@@ -141,7 +141,7 @@ function renderSidebar() {
   <nav>${nav('org', '团队总览')}${nav('talk', '直接对话')}${nav('team', '成员与身份', db.project.members.length)}${nav('inbox', '团队消息', pendingReplies || '')}${nav('pm', 'PM 跟进', db.topics.filter((t) => (t.progress?.question || t.error) && t.status !== 'paused').length || '')}${nav('tasks', '任务看板', countTasks() || '')}${nav('book', '知识库')}</nav>
   <div class="sidehead spread">议题与会议${btn('new', window.OneiroiDrive.auto() ? '<span class="sr">提个想法</span>' : '<span class="sr">新建议题</span>', '', '', 'plus')}</div>
   <div class="topic-links">${db.topics.map((t) => btn('topic', `<span class="dot ${t.job?.queued ? 'review' : t.error ? 'paused' : t.status}"></span><span class="topic-title">${esc(t.title)}</span>${t.job || t.error || t.progress?.question ? `<small>${esc(window.OneiroiDrive.status(t))}</small>` : ''}`, `nav recent ${view === 'room' && t.id === active ? 'active' : ''}`, t.id)).join('') || btn('new', window.OneiroiDrive.auto() ? '提个想法' : '新建议题', 'nav', '', 'plus')}</div>
-  <div class="bottom">${btn('mcp', '连接 MCP', 'nav', '', 'plug')}${nav('guide', '协作指南')}<div class="version row"><i class="dot online"></i><small>本机服务</small> <span>v0.5.0</span></div></div>`
+  <div class="bottom">${btn('mcp', '连接 MCP', 'nav', '', 'plug')}${nav('guide', '协作指南')}<div class="version row"><i class="dot online"></i><small>本机服务</small> <span>v0.6.0</span></div></div>`
   $('#sidebar').scrollTop = folded
 }
 function resetIntake() {

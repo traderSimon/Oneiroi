@@ -248,6 +248,27 @@ class CoordinationBoundaries(unittest.TestCase):
         self.board.start_task(dict(second, actor="ops"))
         self.reject_start(old)
 
+    def test_report_is_rechecked_inside_the_delivery_transaction(self):
+        self.publish()
+        attempt = uuid4().hex
+        sha = "c" * 40
+        with self.board.transaction() as topics:
+            topics[0]["tasks"][0]["attempts"] = [
+                dict(id=attempt, owner="dev", version=1, state="external", git=dict(commits=[dict(commit=sha)]))]
+        record = dict(format="oneiroi-verification-v1", project=self.pid, topic=self.target["id"], owner="dev",
+                      task="v1-1", attempt=attempt, commits=[sha], version=1, exit=0,
+                      command="python3 -m unittest", summary="已复核")
+        spec = dict(**self.target, action="complete", actor="human", task="v1-1", attempt=attempt, evidence="复核记录")
+        for key, value in (("attempt", uuid4().hex), ("version", 2), ("project", "demo"),
+                           ("exit", 1), ("exit", False), ("owner", "qa"), ("commits", []), ("commits", ["d"*40])):
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                self.board.act(dict(spec, report={**record, key: value}))
+            self.assertFalse(self.board.read()[0]["tasks"][0]["done"])
+        self.board.act(dict(spec, report=record))
+        task = self.board.read()[0]["tasks"][0]
+        self.assertEqual(task["externalCheck"]["confirmedBy"], "human")
+        self.assertTrue(task["done"])
+
     def test_manual_and_external_receipts_cannot_skip_an_unfinished_dependency(self):
         topic = self.board.act(dict(action="open", actor="human", goal="复测", title="测试", reviewers=["qa"],
                                    tasks=[dict(owner="dev", title="实现"), dict(owner="qa", title="复测", after=[1])]))

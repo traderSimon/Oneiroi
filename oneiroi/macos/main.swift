@@ -1,5 +1,6 @@
 import AppKit
 import WebKit
+import UniformTypeIdentifiers
 
 private let environment = ProcessInfo.processInfo.environment
 private let smoke = CommandLine.arguments.contains("--smoke")
@@ -39,7 +40,7 @@ private func launchService() throws -> Process {
     return child
 }
 
-final class Workbench: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKScriptMessageHandler, URLSessionTaskDelegate {
+final class Workbench: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler, URLSessionTaskDelegate {
     private var child: Process?
     private var signalSources = [DispatchSourceSignal]()
     private var window: NSWindow!
@@ -78,6 +79,7 @@ final class Workbench: NSObject, NSApplicationDelegate, WKNavigationDelegate, WK
         config.userContentController.add(self, name: "chooseRepository")
         webView = WKWebView(frame: frame, configuration: config)
         webView.navigationDelegate = self
+        webView.uiDelegate = self
         window.contentView = webView
         if !hidden { showWindow() }
         do { child = try launchService() }
@@ -112,7 +114,7 @@ final class Workbench: NSObject, NSApplicationDelegate, WKNavigationDelegate, WK
                     guard response.statusCode == 200,
                           (try? JSONDecoder().decode([String:String].self, from: data)) == ["app":"oneiroi"]
                     else { return self.fail("本机 19827 端口正被其他服务使用。") }
-                    guard response.value(forHTTPHeaderField: "X-Oneiroi-Version") == "0.5.0"
+                    guard response.value(forHTTPHeaderField: "X-Oneiroi-Version") == "0.6.0"
                     else { return self.fail("检测到其他版本的团队服务，请先退出旧版本，再打开 Oneiroi。") }
                     self.webView.load(URLRequest(url: origin, cachePolicy: .reloadIgnoringLocalCacheData))
                 } else if let child = self.child, !child.isRunning, child.terminationStatus != 0 {
@@ -269,6 +271,22 @@ final class Workbench: NSObject, NSApplicationDelegate, WKNavigationDelegate, WK
               message.webView === webView, message.body as? String == "open",
               message.frameInfo.request.url == origin else { return }
         chooseRepository()
+    }
+
+    func webView(_ webView: WKWebView, runOpenPanelWith parameters: WKOpenPanelParameters,
+                 initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping ([URL]?) -> Void) {
+        guard !hidden, trusted, webView === self.webView, webView.url == origin,
+              frame.isMainFrame, frame.request.url == origin else { return completionHandler(nil) }
+        let panel = NSOpenPanel()
+        panel.title = "选择本机复测回执"
+        panel.allowedContentTypes = [.json]
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        panel.beginSheetModal(for: window) { response in
+            guard response == .OK, let url = panel.url, self.trusted, webView.url == origin
+            else { return completionHandler(nil) }
+            completionHandler([url])
+        }
     }
 
     @objc private func chooseRepository() {

@@ -114,6 +114,22 @@ def check_claim(project, t, task, record, *, allow_legacy=False):
           "接手记录缺少或不符合当前项目、议题或任务信息，请核对后重新接手")
 
 
+def verification_record(project, topic, task, attempt, report):
+    """Bind an operator-supplied check to its exact work. Never execute commands from a report."""
+    check(attempt and attempt.get("state") == "external", "该任务当前无需补充外部复测")
+    commits = [r["commit"] for r in (attempt.get("git") or {}).get("commits", [])]
+    check(commits and isinstance(report, dict) and report.get("format") == "oneiroi-verification-v1",
+          "请选择本任务对应的 Oneiroi 复测回执 JSON")
+    check(project and report.get("project") == project and report.get("topic") == topic["id"]
+          and same_version(topic, report) and report.get("owner") == task["owner"]
+          and report.get("task") == task["id"] and report.get("attempt") == attempt["id"]
+          and report.get("commits") == commits, "回执与当前项目、任务版本、负责人、执行编号或提交不匹配")
+    check(type(report.get("exit")) is int and report["exit"] == 0, "复测未通过，请先检查失败项")
+    command, summary = required(report, "command", 800), required(report, "summary", 1600)
+    check(command.isprintable() and "\x00" not in summary, "复测说明含无效字符")
+    return dict(command=command, summary=summary, commits=commits, exit=0)
+
+
 def can_publish(t):
     verdicts = [t["reviews"].get(r, {}).get("verdict") for r in t["reviewers"]]
     return (t["status"] == "review" and not t.get("progress", {}).get("question") and "agree" in verdicts and
@@ -180,6 +196,10 @@ def apply(topics, data, *, project=None):
         task = active_task(project, t, data)
         check(actor in (task["owner"], "human"), "须由任务负责人或用户提交交付物")
         last = latest_attempt(task, data)
+        if "report" in data:
+            check(actor == "human", "复测回执须由项目负责人核对")
+            proof = verification_record(project, t, task, last, data["report"])
+            task["externalCheck"] = dict(proof, confirmedAt=now(), confirmedBy=actor)
         if last:
             check(actor == "human" or last["state"] in ("claimed", "accepted"), "须先用 task_claim 接手本任务")
             if last["state"] == "claimed":
@@ -187,7 +207,7 @@ def apply(topics, data, *, project=None):
                 last.update(state="accepted", returned=now(), detail="执行端已提交交付证据")
         else:
             check(not data.get("attempt"), "此回执不属于当前执行")
-        task.update(done=True, evidence=required(data, "evidence"), at=now())
+        task.update(done=True, evidence=required(data, "evidence"), at=now(), deliveredBy=actor)
         message(t, actor, f"已交付「{task['title']}」\n{task['evidence']}", kind="complete")
         t["drafts"].append(dict(author=actor, body=task["evidence"], source=task["title"], version=v, at=now()))
     elif op == "revise":

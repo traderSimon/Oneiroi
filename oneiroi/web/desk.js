@@ -218,6 +218,124 @@ window.OneiroiDesk = (() => {
     }
   })
 
+  function complete(t, id) {
+    const project = projectId
+    const task = t.tasks.find((x) => x.id === id)
+    const a = last(task)
+    const commits = a?.git?.commits || []
+    const supplement = a?.state === 'external' && commits.length
+    const spec = {
+      actor: 'human',
+      id: t.id,
+      task: id,
+      version: t.version,
+      attempt: a?.id,
+      teamVersion: db.project.teamVersion
+    }
+    const unblocks = t.tasks.filter(
+      (x) => !x.done && x.id !== id && waiting(t, x).some((y) => y.id === id)
+    )
+    const canResume =
+      drive().auto() &&
+      t.tasks.some(
+        (x) =>
+          !x.done &&
+          x.id !== id &&
+          last(x)?.state !== 'claimed' &&
+          waiting(t, x).every((y) => y.id === id)
+      )
+    const next = unblocks.map((x) => x.owner).filter((x, i, all) => all.indexOf(x) === i)
+    let report
+    modal(
+      supplement ? '补充外部核验' : '登记交付',
+      `<small>${esc(t.id)} · ${esc(id)} · ${role(task.owner)}</small><p>${esc(task.title)}</p>
+       ${
+         supplement
+           ? `<div class="receipt-bases">${commits.map((r) => `<code>${esc(r.repository)} · ${esc(r.commit.slice(0, 12))}</code>`).join('')}</div>
+         <p>${esc(a.detail || a.file?.verification)}</p>
+         <label for="importReport">导入复测回执 · 可选</label>
+         <input type="file" accept=".json,application/json" id="importReport">
+         <small id="receiptStatus" role="status">只核对任务和提交信息，不运行文件中的命令。请确认结果来源可信。</small>`
+           : ''
+       }
+       ${field('evidence', '结果与验证证据', '', 4, '提交编号、验证命令、测试结果或文档路径…')}
+       ${next.length ? `<small>依赖本任务的成员 · ${esc(next.join('、'))}</small>` : ''}
+       ${
+         canResume
+           ? `<div class="continue-work">${drive().toggle('resumeDelivery', '登记后让 PM 继续剩余分工', false)}
+         <small>会启动新一轮协作，最多 24 次模型调用。${window.OneiroiGit.enabled() ? '按当前授权在本地分支上工作。' : ''}</small></div>`
+           : ''
+       }`,
+      '确认已交付',
+      async ({ evidence }) => {
+        if (project !== projectId) {
+          throw new Error('项目已切换，请重新核对')
+        }
+        const resume = !!$('#resumeDelivery')?.checked
+        await api({ action: 'complete', ...spec, report, evidence, resume })
+        if (resume) {
+          active = t.id
+          view = 'room'
+          tab = 'tasks'
+          window.scrollTo(0, 0)
+        }
+        toast(resume ? '证据已保存，可查看后续分工' : '已登记交付证据')
+      }
+    )
+    const input = $('#importReport')
+    if (!input) {
+      return
+    }
+    let serial = 0,
+      generated = ''
+    input.onchange = async () => {
+      const file = input.files[0],
+        seq = ++serial
+      const evidence = $('#f-evidence')
+      const button = $('#confirm')
+      const status = $('#receiptStatus')
+      if (generated && evidence.value === generated) {
+        evidence.value = ''
+      }
+      report = undefined
+      if (!file) {
+        button.disabled = false
+        status.textContent = '可直接填写并确认交付证据。'
+        return
+      }
+      button.disabled = true
+      status.textContent = '正在核对项目、版本和提交…'
+      try {
+        if (file.size > 32768) {
+          throw new Error('请选择不超过 32 KB 的 JSON 回执')
+        }
+        const data = JSON.parse(await file.text())
+        if (!input.isConnected || seq !== serial || project !== projectId) {
+          return
+        }
+        const proof = await api({ action: 'verification_preview', ...spec, report: data })
+        if (!input.isConnected || seq !== serial) {
+          return
+        }
+        report = data
+        generated = `${proof.summary}\n${proof.command}\n提交 · ${proof.commits.join('、')}\n退出码 0`
+        evidence.value = evidence.value.trim() ? `${evidence.value}\n${generated}` : generated
+        status.textContent = '已匹配当前执行编号及全部提交。请核对下方证据后确认。'
+      } catch (error) {
+        if (seq !== serial) {
+          return
+        }
+        input.value = ''
+        status.textContent =
+          error instanceof SyntaxError ? '文件不是有效的 JSON 回执。' : error.message
+      } finally {
+        if (seq === serial) {
+          button.disabled = false
+        }
+      }
+    }
+  }
+
   function handle(action, id) {
     if (action === 'desk-chat') {
       return window.OneiroiTalk.open(id)
@@ -243,5 +361,5 @@ window.OneiroiDesk = (() => {
       }
     }
   }
-  return { handle, overview, defaultTab, task, memberWait, intakeMode, hint }
+  return { handle, complete, overview, defaultTab, task, memberWait, intakeMode, hint }
 })()
