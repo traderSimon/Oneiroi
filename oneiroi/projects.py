@@ -8,6 +8,8 @@ import tempfile
 from threading import RLock
 from uuid import uuid4
 
+import allocation
+import profiles
 from board import Board, check, required, now
 from meeting import Meetings
 from roster import ACTIVE, DEFAULTS, valid_id, select_project
@@ -151,13 +153,23 @@ class Projects:
                 repos = [dict(path=project["repo"], name=Path(project["repo"]).name,
                               directories=project.get("directories", ""))] if project.get("repo") else []
                 project.update(repo_fields(repos, False))
-            if legacy or any("agentId" not in m or not (existing.parent / "people" / m["id"] / "mcp.token").exists()
+            needs_settings = "profiles" not in project
+            if needs_settings and not project.get("sample"):
+                model = profiles.catalog()["models"][0]
+                effort = "low" if "low" in model["efforts"] else model["default"]
+                project["profiles"] = {m["id"]:dict(model=model["id"], effort=effort, managed=m["id"] != "pm")
+                                       for m in project["members"]}
+            if legacy or needs_settings or any("agentId" not in m or not (existing.parent / "people" / m["id"] / "mcp.token").exists()
                    for m in project["members"]):
                 self.persist(project)
-        self.services["demo"] = Meetings(Board(path.parent / "board.sqlite3", demo=demo))
+        self.services["demo"] = Meetings(Board(path.parent / "board.sqlite3", demo=demo), self)
 
     def persist(self, p, parent=None):
         base = (parent or self.root) / p["id"]
+        p.setdefault("teamVersion", 1)
+        p.setdefault("teamLog", [])
+        p.setdefault("autonomy", profiles.DEFAULT_POLICY.copy())
+        p["profiles"] = {m["id"]: profiles.profile(p, m["id"]) for m in p["members"]}
         for member in p["members"]:
             member["agentId"] = p["id"] + "/" + member["id"]
             folder = base / "people" / member["id"]
@@ -167,7 +179,7 @@ class Projects:
                 with token.open("x", encoding="utf-8") as out:
                     token.chmod(0o600)
                     out.write(secrets.token_urlsafe(32))
-            save_json(folder / "identity.json", member)
+            save_json(folder / "identity.json", {**member, "codex":p["profiles"][member["id"]]})
             context = folder / "context.md"
             if not context.exists():
                 write(context, f"# {member['name']} 的项目笔记\n\n可在这里记录个人交接事项，不作为团队决策。\n")
@@ -180,6 +192,14 @@ class Projects:
                  references=data["references"] if project_id else [], members=validate(data.get("members")),
                  summary=str(data.get("summary",""))[:6000], kickoff=str(data.get("kickoff",""))[:6000],
                  created=now(), sample=False)
+        p["autonomy"] = profiles.policy(data.get("autonomy", {}))
+        choices = data.get("profiles", {})
+        check(isinstance(choices, dict), "成员模型设置有误")
+        p["profiles"] = {
+            m["id"]: profiles.normalize(choices.get(m["id"], profiles.default()))
+            for m in p["members"] if m["id"] != "pm"
+        }
+        p["profiles"]["pm"] = profiles.normalize(data.get("pmProfile", profiles.default(True)), True)
         with self.lock, tempfile.TemporaryDirectory(dir=self.root) as staging:
             base = Path(staging) / p["id"]
             self.persist(p, Path(staging))
@@ -211,7 +231,7 @@ class Projects:
         with self.lock:
             self.load(pid)
             if pid not in self.services:
-                self.services[pid] = Meetings(Board(self.root / pid / "board.sqlite3"))
+                self.services[pid] = Meetings(Board(self.root / pid / "board.sqlite3"), self)
             return self.services[pid]
 
     def board(self,pid):
@@ -229,10 +249,62 @@ class Projects:
         return project
 
 
-    def update(self,pid,members):
+    def retired(self, p):
+        active = {m["id"] for m in p["members"]}
+        return {path.name for path in (self.root / p["id"] / "people").iterdir()
+                if path.is_dir() and path.name not in active}
+
+    def staff_state(self, pid):
         with self.lock:
             service = self.service(pid)
             p = self.load(pid)
+            return allocation.overview(p, service.board.read(), self.retired(p))
+
+    def revise_settings(self, pid, data):
+        with self.lock:
+            p = self.load(pid)
+            check(data.get("teamVersion") == p["teamVersion"], "团队配置已变化，请刷新后重试")
+            choices = data.get("profiles", {})
+            check(isinstance(choices, dict), "成员模型配置无效")
+            changed = []
+            for key, value in choices.items():
+                check(key in p["profiles"], "该成员不在本项目")
+                selected = profiles.normalize(value, key == "pm")
+                if selected != p["profiles"][key]:
+                    changed.append(key)
+                    p["profiles"][key] = selected
+            rules = profiles.policy(data.get("autonomy", p["autonomy"]))
+            if changed or rules != p["autonomy"]:
+                p["autonomy"] = rules
+                allocation.history(p, "负责人更新了模型或 PM 调配权限", changed=changed, actor="human")
+                self.persist(p)
+            return p
+
+    def pm_candidate(self, pid, version, changes, topics, source, job=None):
+        p = self.load(pid)
+        check(type(version) is int and version == p["teamVersion"], "人员或模型设置已更新，请 PM 重新评估")
+        candidate = allocation.candidate(p, changes, topics, self.retired(p), source)
+        if candidate["teamVersion"] != version:
+            check(all(not t["job"] or t["job"]["key"] == job for t in topics), "其他会议进行中，请稍后调配")
+        return p, candidate
+
+    def pm_adjust(self, pid, data):
+        with self.lock:
+            service = self.service(pid)
+            with service.board.transaction() as topics:
+                before, after = self.pm_candidate(pid, data.get("teamVersion"), data.get("team"),
+                                                   topics, "MCP")
+                if after["teamVersion"] != before["teamVersion"]:
+                    self.persist(after)
+                return dict(version=after["teamVersion"],
+                            result=allocation.report(before, after, data["team"]["reason"]))
+
+    def update(self,pid,members,version=None,settings=None):
+        with self.lock:
+            service = self.service(pid)
+            p = self.load(pid)
+            if version is not None:
+                check(version == p["teamVersion"], "团队已变化，请重新打开成员列表")
             has_pm = isinstance(members, list) and any(isinstance(m, dict) and m.get("id") == "pm" for m in members)
             members = validate(members)
             if not has_pm:
@@ -251,6 +323,16 @@ class Projects:
                         outstanding.update(t["reviewers"])
                     check(not outstanding & changed, f"请先在 {t['id']} 修订分工或完成交付，再调整相关成员")
                 p["members"] = members
+                if settings is not None:
+                    check(isinstance(settings, dict) and settings.keys() <= new.keys(), "无效的岗位模型配置")
+                    for key, configuration in settings.items():
+                        value = profiles.normalize(configuration, key == "pm")
+                        if value != p["profiles"].get(key):
+                            p["profiles"][key] = value
+                            if key in old:
+                                changed.add(key)
+                allocation.history(p, "负责人调整了成员与职责", new.keys() - old.keys(),
+                                   old.keys() - new.keys(), changed & new.keys(), actor="human")
                 self.persist(p)
                 self.load(pid)
             return p

@@ -205,7 +205,8 @@ class Board:
         with self.transaction() as topics:
             t = find(topics, data.get("id"))
             check(type(data.get("version")) is int and data.get("version") == t["version"], "请刷新后重试")
-            check(t["status"] == "review" and not t["job"], "仅空闲的评审议题可开会")
+            check((t["status"] == "review" or data.get("job") == "team") and not t["job"], "请先结束当前会议")
             key = uuid.uuid4().hex
-            t.update(job=dict(key=key, stage="正在准备会议", mode=data["mode"]), error="")
+            t.update(job=dict(key=key, stage="正在准备会议", mode=data["mode"],
+                              kind=data.get("job"), pm=data.get("pmLabel", ""), started=now()), error="")
             return key

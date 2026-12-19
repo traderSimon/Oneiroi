@@ -69,4 +69,6 @@ SSH 不会自动添加公钥、信任未知主机或更改 `known_hosts`。请�
 3. 调用 `code_search`，参数 `{"query":"deliveryStatus"}` 搜全部已授权仓库。用 `{"query":"deliveryStatus","repository":"api"}` 限定仓库。工具不接受任意本机路径。
 4. 用 `message_send` 将调用关系、文件位置和影响报告给相关成员。先确认评审结论，再到对应仓库执行、测试和提交。成员可在有效决策下用 `task_complete` 回填交付证据。
 
+「Codex · 仅 MCP」可加入该员工现有的配置文件。「Codex · 模型与 MCP」还包含模型和推理强度的快照，只适合该员工独立的空白 `config.toml`。PM 调配后，外部客户端需重新导出或读取 `my_tasks` 中的 `member.codex`。见[模型选择与 PM 权限](pm-controls.md)。
+
 同一台电脑上的工作台和成员仍由同一操作系统用户管理。项目和岗位的访问检查用来防止串队误操作。需要隔离不受信任的客户端时，应使用独立系统账号、容器或受限执行环境。

@@ -12,6 +12,7 @@ import webbrowser
 from urllib.request import urlopen
 
 import agents
+import profiles
 import code_search
 from board import required, check
 from projects import Projects, inspect_repo, inspect_repositories, paths_for, validate
@@ -21,6 +22,7 @@ from remote_git import Imports
 
 ROOT = Path(__file__).resolve().parent
 ASSETS = {"/guide": ("guide.html","text/html"), "/": ("index.html", "text/html"), "/style.css": ("style.css", "text/css"),
+          "/choices.js": ("choices.js", "application/javascript"), "/choices.css": ("choices.css","text/css"),
           "/repos.js": ("repos.js", "application/javascript"), "/staff.js": ("staff.js", "application/javascript"), "/theme.css": ("theme.css", "text/css"),
           "/ui.js": ("ui.js", "application/javascript"), "/mark.svg": ("mark.svg", "image/svg+xml")}
 
@@ -49,7 +51,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", mime + "; charset=utf-8")
         self.send_header("Content-Length", str(len(content)))
         self.send_header("Cache-Control", "no-store")
-        self.send_header("X-Oneiroi-Version", "0.2.0")
+        self.send_header("X-Oneiroi-Version", "0.3.0")
         self.send_header("X-Content-Type-Options", "nosniff")
         embedded = self.path == "/native"
         self.send_header("Cross-Origin-Resource-Policy", "cross-origin" if embedded else "same-origin")
@@ -113,7 +115,7 @@ class Handler(BaseHTTPRequestHandler):
                         check(self.member in ROLES, "该成员已离队")
                         return self.send(dict(topics=topics))
                     return self.send(dict(topics=topics, roles=dict(ROLES), modes=agents.available(),
-                            project=project, intakes=intakes, home=str(registry.home), projects=registry.listing(), directory=str(registry.root/pid),
+                            catalog=profiles.catalog(), project=project, intakes=intakes, home=str(registry.home), projects=registry.listing(), directory=str(registry.root/pid),
                             python=sys.executable, adapter=str(ROOT / "team_mcp.py")))
             except ValueError as exc:
                 return self.send({"error":str(exc)},400)
@@ -137,9 +139,21 @@ class Handler(BaseHTTPRequestHandler):
             if self.member:
                 allowed = ["project_code_search", "message", "review", "complete", "draft", "pause"]
                 if self.member == "pm":
-                    allowed.extend(["open", "revise", "publish"])
+                    allowed.extend(["open", "revise", "publish", "team_state", "team_adjust"])
                 if op not in allowed or self.member != data.get("actor"):
                     return self.send({"error":"该操作不属于当前成员"}, 403)
+            if op == "models_refresh":
+                check(data.get("actor") == "human", "请在工作台刷新模型列表")
+                return self.send(dict(ok=True, catalog=profiles.refresh()))
+            if op == "project_profiles":
+                check(data.get("actor") == "human", "只有负责人可以设置权限和锁定配置")
+                project = registry.revise_settings(pid, data)
+                return self.send(dict(ok=True, version=project["teamVersion"]))
+            if op in ("team_state", "team_adjust"):
+                check(self.member == "pm", "仅本团队 PM 的身份可以调配")
+                if op == "team_state":
+                    return self.send(registry.staff_state(pid))
+                return self.send(registry.pm_adjust(pid, data))
             if op == "inspect_local":
                 check(data.get("actor")=="human", "仅项目负责人可添加本机仓库")
                 repo, dirs = inspect_repo(required(data, "repo", 4096))
@@ -171,12 +185,18 @@ class Handler(BaseHTTPRequestHandler):
                     plan = agents.staff(mode, required(data,"title",120)+"\n"+required(data,"brief"), dirs)
                     validate(plan["members"])
                     return self.send(dict(ok=True, plan=plan))
-                project = registry.create(data) if op=="project_create" else registry.update(pid,data.get("members"))
+                project = registry.create(data) if op=="project_create" else registry.update(pid,data.get("members"),data.get("teamVersion"),data.get("profiles"))
                 return self.send(dict(ok=True,id=project["id"]))
             with registry.lock:
                 service = registry.service(pid)
-                perform = service.start if op == "meeting" else service.board.act
-                result = perform(data)
+                if op == "meeting":
+                    result = service.start(data)
+                elif op == "meeting_stop":
+                    result = service.stop(data)
+                else:
+                    result = service.board.act(data)
+                    if op in ("pause", "revise"):
+                        service.prune()
             self.send(dict(ok=True, id=result))
         except (ValueError, RecursionError, TypeError, agents.AgentError) as exc:
             self.send({"error":str(exc)[:240]}, 400)
@@ -229,6 +249,8 @@ def main():
         finally:
             server.staffing.close()
             server.imports.close()
+            for service in list(server.projects.services.values()):
+                service.close()
 
 
 if __name__ == "__main__":

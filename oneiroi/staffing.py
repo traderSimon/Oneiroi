@@ -11,6 +11,7 @@ from uuid import uuid4
 
 import agents
 import pm_cli
+import profiles
 from board import check, required
 from projects import inspect_repositories, paths_for, save_json, share_overview, validate
 
@@ -36,6 +37,8 @@ def inputs(data):
         title=required(data, "title", 120),
         brief=required(data, "brief", 6000),
         mode=mode,
+        pmProfile=profiles.normalize(data.get("pmProfile", profiles.default(True)), True),
+        autonomy=profiles.policy(data.get("autonomy", {}) if mode == "codex" else {}),
         repo=paths[0] if paths else "",
         repos=paths,
         allowCodeSearch=data.get("allowCodeSearch") is True,
@@ -140,13 +143,20 @@ class Staffing:
                 check(state == "question", "当前没有待回答的问题")
                 decide = data.get("decide") is True
                 answer = "由 PM 根据当前信息决定" if decide else required(data, "answer", 1200)
-                job["replies"].append({**job["question"], "answer": answer})
+                reply = {**job["question"], "answer": answer, "mode": job["mode"]}
+                if job["mode"] == "codex":
+                    reply["pmProfile"] = job.get("pmProfile")
+                    if "pmProfile" in data:
+                        job["pmProfile"] = profiles.normalize(data["pmProfile"], True)
+                job["replies"].append(reply)
                 job["decide"] = decide
                 self.launch(job)
             elif op == "retry":
                 check(state in ("failed", "cancelled", "ready", "question"), "目前无法重试")
                 if data.get("mode") == "manual":
-                    job.update(mode="manual", auto=False)
+                    job.update(mode="manual", auto=False, autonomy=profiles.policy({}))
+                elif job["mode"] == "codex" and "pmProfile" in data:
+                    job["pmProfile"] = profiles.normalize(data["pmProfile"], True)
                 self.launch(job)
             elif op == "accept":
                 check(state == "ready", "请先等待组队建议")
@@ -159,6 +169,12 @@ class Staffing:
                 )
                 validate(proposal["members"])
                 check(len(proposal["kickoff"]) <= 6000, "启动议题请控制在 6000 字以内")
+                edited = data.get("profiles", job["plan"].get("profiles", {}))
+                check(isinstance(edited, dict), "成员模型设置有误")
+                proposal["profiles"] = {
+                    m["id"]: profiles.normalize(edited.get(m["id"], profiles.default()))
+                    for m in proposal["members"]
+                }
                 job["plan"] = proposal
                 self.launch(job, create_only=True)
             else:
@@ -215,6 +231,7 @@ class Staffing:
                         self.store(job, "ask", "PM 需要你确认一项取舍", "question")
                         return
                     validate(proposal["members"])
+                    proposal.setdefault("profiles", {m["id"]: profiles.default() for m in proposal["members"]})
                     job["plan"] = proposal
                     building = job["auto"] and job["mode"] != "manual"
                     self.store(

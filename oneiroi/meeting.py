@@ -1,11 +1,13 @@
 """Bounded independent review, then peer rebuttal, then PM minutes."""
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from contextvars import copy_context
-from threading import BoundedSemaphore, Thread
+from threading import BoundedSemaphore, Thread, Event, RLock
 import json
 
 import agents
+import allocation
+import profiles
 from board import apply, check, current, find, message, now, required
 from roster import ACTIVE
 
@@ -33,23 +35,44 @@ def context(topics, t, peers=False):
 
 
 class Meetings:
-    def __init__(self, board):
+    def __init__(self, board, registry=None):
         self.board = board
+        self.registry = registry
         self.capacity = BoundedSemaphore(2)
+        self.jobs = {}
+        self.lock = RLock()
 
     def start(self, data):
         mode = data.get("mode")
         check(mode in agents.MODES and agents.available()[mode], "本机没有对应 CLI")
         check(data.get("actor") == "human", "请在工作台手动启动模型")
-        check(data.get("job") in ("plan", "review", "minutes"), "无效的会议方式")
+        check(data.get("job") in ("team", "plan", "review", "minutes"), "无效的会议方式")
+        data = dict(data)
+        project = ACTIVE.get() if self.registry else None
+        if data.get("job") == "team":
+            check(project and mode == "codex" and
+                  (project["autonomy"]["staffing"] or project["autonomy"]["tuning"]), "请先启用 PM 调配权限")
+            data["request"] = required(data, "request", 2400)
+        if project and mode == "codex":
+            check(data.get("teamVersion", project["teamVersion"]) == project["teamVersion"],
+                  "模型或人员刚刚变化，请重新打开会议")
+            data["pmLabel"] = profiles.title(profiles.normalize(profiles.profile(project, "pm"), True))
+        else:
+            data.pop("pmLabel", None)
         check(self.capacity.acquire(blocking=False), "已有两场会议运行中，请稍后再试")
         key = None
         try:
             key = self.board.start(data)
-            Thread(target=copy_context().run, args=(self.run, data, key), daemon=True).start()
+            cancel = Event()
+            worker = Thread(target=copy_context().run, args=(self.run, data, key, cancel), daemon=True)
+            with self.lock:
+                self.jobs[key] = (cancel, worker)
+                worker.start()
         except Exception:
             self.capacity.release()
             if key:
+                with self.lock:
+                    self.jobs.pop(key, None)
                 with self.active(data, key) as (_, t):
                     t.update(job=None, error="无法启动工作线程")
             raise
@@ -63,25 +86,89 @@ class Meetings:
                 raise Stopped
             yield topics, t
 
-    def run(self, data, key):
+    def stop(self, data):
+        check(data.get("actor") == "human", "仅负责人可停止会议")
+        with self.board.transaction() as topics:
+            topic = find(topics, data.get("id"))
+            check(topic["job"] and data.get("key") == topic["job"]["key"], "这次运行已经结束")
+            with self.lock:
+                item = self.jobs.get(data["key"])
+                if item:
+                    item[0].set()
+            topic.update(job=None, error="本次运行已停止，已完成的记录予以保留。")
+            return topic["id"]
+
+    def prune(self):
+        active = {t["job"]["key"] for t in self.board.read() if t["job"]}
+        with self.lock:
+            for key, (cancel, _) in self.jobs.items():
+                if key not in active:
+                    cancel.set()
+
+    def close(self):
+        with self.lock:
+            workers = list(self.jobs.values())
+        for cancel, _ in workers:
+            cancel.set()
+        for _, worker in workers:
+            worker.join(timeout=2)
+
+    def lead(self, data, key):
+        mode = data["mode"]
+        only_team = data["job"] == "team"
+        project = ACTIVE.get() if self.registry else None
+        with self.active(data, key) as (topics, t):
+            check(only_team or not t["reviews"], "已有评审，请先修订方案")
+            t["job"]["stage"] = "PM 正在评估岗位与模型配置" if only_team else "PM 正在拟定方案并分工"
+            ctx = context(topics, t)
+            info = None
+            if project and mode == "codex" and any(project["autonomy"].get(k) for k in ("staffing", "tuning")):
+                info = allocation.overview(project, topics, self.registry.retired(project))
+        if only_team:
+            directive = "本轮人员调配目标：" + data["request"] + "\n议题背景：" + t["goal"]
+            changes = agents.rebalance(mode, directive, ctx, info)
+        else:
+            plan = agents.plan(mode, t["goal"], ctx, info) if info else agents.plan(mode, t["goal"], ctx)
+            reviewers = [r for r in plan["reviewers"] if r != "pm"]
+            check(1 <= len(reviewers) <= 3, "PM 未选出 1 至 3 名专业评审，可手动修改提案后再开会")
+            changes = plan.get("team") if info else None
+        guard = self.registry.lock if self.registry else nullcontext()
+        with guard, self.active(data, key) as (topics, t):
+            changed = False
+            if changes:
+                before, after = self.registry.pm_candidate(project["id"], info["version"], changes,
+                                                            topics, t["id"], job=key)
+                changed = before["teamVersion"] != after["teamVersion"]
+                ACTIVE.set(after)
+                note = allocation.report(before, after, changes["reason"])
+            if only_team:
+                check(changes, "PM 未给出调配结论")
+                message(t, "human", data["request"], to="pm")
+                t["job"] = None
+            else:
+                running, t["job"] = t["job"], None
+                apply(topics, dict(action="revise", actor="pm", id=t["id"], version=t["version"],
+                                   summary=plan["summary"], tasks=plan["tasks"], reviewers=reviewers))
+                t["job"] = running
+                message(t, "pm", plan["summary"], kind="plan")
+            if changed or only_team:
+                message(t, "pm", note, kind="allocation")
+            if data.get("pmLabel"):
+                for item in reversed(t["messages"]):
+                    if item["kind"] not in ("plan", "allocation"):
+                        break
+                    item["profile"] = data["pmLabel"]
+            if changed:
+                self.registry.persist(after)
+
+    def run(self, data, key, cancel):
         mode, job = data["mode"], data["job"]
+        reset = agents.CANCEL.set(cancel)
         try:
-            with self.active(data, key) as (topics, t):
-                if job == "plan":
-                    check(not t["reviews"], "已有评审，请先修订方案")
-                    t["job"]["stage"] = "PM 正在拟定方案并分工"
-                    ctx = context(topics, t)
-            if job == "plan":
-                plan = agents.plan(mode, t["goal"], ctx)
-                reviewers = [r for r in plan["reviewers"] if r != "pm"]
-                check(1 <= len(reviewers) <= 3, "PM 未选出 1 至 3 名专业评审，可手动修改提案后再开会")
-                with self.active(data, key) as (topics, t):
-                    # Supersede the intake version so that stale bot writes cannot affect the plan.
-                    running, t["job"] = t["job"], None
-                    apply(topics, dict(action="revise", actor="pm", id=t["id"], version=t["version"],
-                                       summary=plan["summary"], tasks=plan["tasks"], reviewers=reviewers))
-                    t["job"] = running
-                    message(t, "pm", plan["summary"], kind="plan")
+            if job in ("plan", "team"):
+                self.lead(data, key)
+                if job == "team":
+                    return
             if job != "minutes":
                 for round_no in (1, 2):
                     with self.active(data, key) as (topics, t):
@@ -113,6 +200,11 @@ class Meetings:
                             with self.active(data, key) as (topics, t):
                                 apply(topics, dict(action="review", actor=pending[future],
                                                    id=t["id"], version=t["version"], **result))
+                                if mode == "codex" and self.registry:
+                                    r = pending[future]
+                                    label = profiles.title(profiles.profile(ACTIVE.get(), r))
+                                    t["reviews"][r]["profile"] = label
+                                    t["messages"][-1]["profile"] = label
                         if failures:
                             raise failures[0]
             with self.active(data, key) as (topics, t):
@@ -127,6 +219,8 @@ class Meetings:
                 t["drafts"].append(dict(body=minutes["conclusion"], source=f"{mode} 会议纪要",
                                         author="pm", version=t["version"], at=now()))
                 message(t, "pm", minutes["conclusion"], kind="minutes")
+                if data.get("pmLabel"):
+                    t["messages"][-1]["profile"] = data["pmLabel"]
         except Stopped:
             pass
         except Exception as exc:
@@ -137,4 +231,7 @@ class Meetings:
             except Stopped:
                 pass
         finally:
+            agents.CANCEL.reset(reset)
+            with self.lock:
+                self.jobs.pop(key, None)
             self.capacity.release()

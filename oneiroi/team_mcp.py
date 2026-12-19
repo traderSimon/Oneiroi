@@ -10,7 +10,7 @@ from roster import HOME, ROLES, select_project
 
 
 DEFAULT_URL = "http://127.0.0.1:19827"
-INFO = {"name": "oneiroi", "version": "1.1.0"}
+INFO = {"name": "oneiroi", "version": "1.2.0"}
 MODERN = "2026-07-28"
 LEGACY = "2025-11-25"
 PREFIX = "io.modelcontextprotocol/"
@@ -65,6 +65,11 @@ class Workbench:
             raise TeamError("无法读取项目成员，请确认项目 ID 和工作台目录。") from exc
         self.writes = write_specs(self.roster)
         self.tools = tool_map(self.role, self.writes)
+        if selected and self.scoped:
+            if self.role in selected.get("profiles", {}):
+                self.member["codex"] = selected["profiles"][self.role]
+            if self.role == "pm":
+                self.tools.update(staff_tools(selected.get("autonomy", {})))
         if selected and selected.get("allowCodeSearch") and self.scoped:
             names = [r["name"] for r in selected.get("repositories", [])]
             self.member["repositories"] = names
@@ -163,6 +168,29 @@ READS = {
     "decision_history": ("按议题倒序追溯过往结论、影响和重审条件。历史只供核对。", PAGE),
     "discussion_read": ("读一个议题的目标、任务和讨论。未独立评审前隐藏其他人的本轮评审记录。普通发言仍可见，不能替代授权。", DISCUSSION),
 }
+
+
+def staff_tools(policy):
+    tools = {"team_state": dict(
+        name="team_state", description="读取当前团队版本、可调配岗位、未结事项、权限和可选模型强度。仅本团队 PM 可用。",
+        inputSchema=fields({}), annotations={"readOnlyHint":True, "idempotentHint":True})}
+    if policy.get("staffing") or policy.get("tuning"):
+        member = string("专业成员 ID", 31)
+        config = dict(id=member, model=string("team_state 返回的型号", 96),
+                      effort=string("此型号可用的推理强度", 32))
+        hire = fields({**config, "role":string("岗位",64), "scope":string("职责边界",1600)},
+                      optional=("model","effort"))
+        spec = fields({
+            "reason": string("基于哪些交付任务需要调整，如何避免无效扩编",1600),
+            "add": dict(type="array", items=hire, maxItems=12),
+            "remove": dict(type="array", items=member, maxItems=63),
+            "set": dict(type="array", items=fields(config), maxItems=63)
+        }, optional=("add","remove","set"))
+        tools["team_adjust"] = dict(
+            name="team_adjust", description="依据 team_state 的版本和授权补人、调离空闲成员或更新员工模型。直接生效。禁止改 PM 或锁定项。",
+            inputSchema=fields(dict(teamVersion={**VERSION,"description":"本次查看的 team_state.version"}, team=spec)),
+            annotations={"readOnlyHint":False, "destructiveHint":True, "idempotentHint":False})
+    return tools
 
 
 def write_specs(roles):
@@ -374,6 +402,8 @@ def invoke(team, name, args):
     if not spec:
         raise TeamError("当前岗位没有这个工具。")
     validate(args, spec["inputSchema"])
+    if name in ("team_state", "team_adjust"):
+        return team._request({"action":name, "actor":team.role, **args})
     if name == "code_search":
         return team._request({"action":"project_code_search", "actor":team.role, **args})
     if name in team.writes:

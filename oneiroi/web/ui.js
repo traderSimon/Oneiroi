@@ -50,6 +50,7 @@ const pages = {
   guide: '协作指南'
 }
 const labels = {
+  allocation: 'PM 调配',
   review: '评审中',
   decided: '已生效',
   paused: '待复核',
@@ -210,7 +211,7 @@ function meeting(t) {
   return `<div class="meeting"><div class="main">
     <div class="tags eyebrow">${itemTitle(t)}</div>
     <h1>${esc(t.title)}</h1><p class="intro">${esc(t.goal)}</p>
-    ${t.job ? `<div class="notice">${esc(t.job.mode)} · ${esc(t.job.stage)}，可以离开此页。暂停后会丢弃迟到的结果。</div>` : ''}
+    ${t.job ? `<div class="notice run-state"><div><b>${esc(t.job.stage)}</b><small>${t.job.pm ? `PM · ${esc(t.job.pm)}` : esc(t.job.mode)} · <time id="runElapsed" data-started="${esc(t.job.started)}"></time>切换页面后继续运行</small></div>${btn('meeting-stop', '停止', 'outline', t.job.key, 'stop')}</div>` : ''}
     ${t.error ? `<div class="notice">${esc(t.error)} 已有记录已保存。</div>` : ''}
     ${t.status === 'paused' ? `<div class="notice">已暂停执行 · ${esc(t.pauseReason)}</div>` : ''}
     <div class="tabs">${[
@@ -245,7 +246,7 @@ function meeting(t) {
     ${t.status !== 'paused' ? btn('pause', '暂停并提出复核', 'wide danger', '', 'pause') : ''}</section></aside></div>`
 }
 function entry(m) {
-  return `<div class="entry">${avatar(m.author)}<div class="grow"><div class="tags"><b>${role(m.author)}</b>${m.to !== 'all' ? `<small>→ ${role(m.to)}</small>` : ''}${labels[m.kind] ? tag(m.kind) : ''}<time>${stamp(m)}</time></div><p>${esc(m.body)}</p></div></div>`
+  return `<div class="entry">${avatar(m.author)}<div class="grow"><div class="tags"><b>${role(m.author)}</b>${m.to !== 'all' ? `<small>→ ${role(m.to)}</small>` : ''}${labels[m.kind] ? tag(m.kind) : ''}${m.profile ? `<small class="agent-setting">${esc(m.profile)}</small>` : ''}<time>${stamp(m)}</time></div><p>${esc(m.body)}</p></div></div>`
 }
 function taskCards(t, global = false) {
   return t.tasks
@@ -467,9 +468,15 @@ function mcpConfig(r) {
   const env = { ONEIROI_URL: location.origin, ONEIROI_HOME: db.home }
   const server = `oneiroi-${projectId}-${r}`
   const q = JSON.stringify
+  const client = $('#connectClient').value
+  const profile = db.project.profiles[r]
+  const preset =
+    client === 'standalone'
+      ? `${profile.model ? `model = ${q(profile.model)}\n` : ''}model_reasoning_effort = ${q(profile.effort)}\n\n`
+      : ''
   $('#config').textContent =
-    $('#connectClient').value === 'codex'
-      ? `[mcp_servers.${server}]
+    client !== 'json'
+      ? `${preset}[mcp_servers.${server}]
 command = ${q(command)}
 args = ${q(args)}
 
@@ -478,6 +485,12 @@ ONEIROI_URL = ${q(env.ONEIROI_URL)}
 ONEIROI_HOME = ${q(env.ONEIROI_HOME)}`
       : q({ mcpServers: { [server]: { command, args, env } } }, null, 2)
   $('#connectScope').textContent = `${db.project.title}  /  ${projectId}  /  ${r}`
+  $('#profileInfo').textContent =
+    client === 'standalone'
+      ? '包含当前型号和强度，仅用于该员工独立的空白 config.toml。调配后请重新导出。'
+      : client === 'codex'
+        ? '此项仅连接 MCP，不修改外部 Codex 的推理设置。'
+        : ''
 }
 async function handle(a, id, el) {
   const t = current()
@@ -495,6 +508,14 @@ async function handle(a, id, el) {
     ].includes(a)
   ) {
     return projectAction(a, id, el)
+  }
+  if (a.startsWith('choices-')) {
+    return window.OneiroiChoices.handle(a, el)
+  }
+  if (a === 'meeting-stop') {
+    await act('meeting_stop', { key: id })
+    await refresh(true)
+    return
   }
   if (a.startsWith('repo-')) {
     return window.OneiroiRepos.manageAction(a, id)
@@ -552,8 +573,8 @@ async function handle(a, id, el) {
       '连接独立成员',
       `<p>每个 Agent 只连接一个团队内的一名成员。在对应代码库打开独立会话，避免让多个项目共用同一份全局配置。</p>
       <div class="row"><select id="connectRole" aria-label="岗位">${roleOptions(id || 'pm')}</select>
-      <select id="connectClient" aria-label="客户端"><option value="codex">Codex · config.toml</option><option value="json">Claude Code · JSON</option></select></div>
-      <p id="connectScope"></p><pre id="config"></pre>
+      <select id="connectClient" aria-label="客户端"><option value="codex">Codex · 仅 MCP</option><option value="standalone">Codex · 模型与 MCP</option><option value="json">Claude Code · JSON</option></select></div>
+      <p id="connectScope"></p><small id="profileInfo"></small><pre id="config"></pre>
       ${btn('copy', '复制 MCP 配置', 'outline', '', 'paper')}
       <p>用 my_tasks 确认团队和身份。${db.project.allowCodeSearch ? '已启用 code_search，可跨仓检索或指定单个仓库。' : '在「管理仓库」开启授权后，成员就能用 code_search 跨仓查找代码。'}本地同一系统账号下请只接入可信的 Agent。</p>`
     )
@@ -567,7 +588,7 @@ async function handle(a, id, el) {
     modal(
       '新建议题',
       `${field('title', '议题名称', '', 0, '例如，搜索服务是否应该拆分')}${field('goal', '目标、约束和已有证据', '', 3, '说明要解决的问题，以及哪些结果可以验收。')}
-      <label for="engine">组织方式</label><select name="mode" id="engine">${modes()}</select>
+      <label for="engine">组织方式</label><select name="mode" id="engine">${modes()}</select>${window.OneiroiChoices.meeting(true)}
       <fieldset id="manual">${proposalForm()}</fieldset>
       ${deps.length ? `<label>引用生效决策（可选）</label><small>上游暂停时，本议题和任务一起冻结。</small><div>${deps.map((d) => `<label class="option"><input type="checkbox" name="depends" value="${d.id}">${esc(d.title)}</label>`).join('')}</div>` : ''}${warning}`,
       '创建议题',
@@ -593,7 +614,11 @@ async function handle(a, id, el) {
         window.scrollTo(0, 0)
         if (mode !== 'manual') {
           try {
-            await act('meeting', { job: 'plan', mode }, { id: active, version: 1 })
+            await act(
+              'meeting',
+              { job: 'plan', mode, teamVersion: db.project.teamVersion },
+              { id: active, version: 1 }
+            )
           } catch (e) {
             toast(`议题已保存。${e.message}`)
           }
@@ -675,14 +700,15 @@ async function handle(a, id, el) {
     const blank = !reviewers(t).length
     return modal(
       '召开团队会议',
-      `<label>模型服务</label><select name="mode">${opts.map(([m]) => `<option value="${m}">${m === 'codex' ? 'Codex' : 'Claude Code'}</option>`).join('')}</select>
+      `<label>模型服务</label><select name="mode" id="meetingEngine">${opts.map(([m]) => `<option value="${m}">${m === 'codex' ? 'Codex' : 'Claude Code'}</option>`).join('')}</select>
+    ${window.OneiroiChoices.meeting(opts[0][0] !== 'codex')}
     <label>会议安排</label><select name="job">
     ${blank ? '<option value="plan">PM 重新拆解，邀请 1–3 位成员评审</option>' : ''}
     <option value="review">按当前分工补齐评审，有异议时交叉回应</option>
     ${!blank ? '<option value="minutes">只让 PM 整理已有讨论</option>' : ''}</select>
     <p>当前邀请 ${t.reviewers.map(role).join('、')}。按原分工开会最多调用 ${t.reviewers.length * 2 + 1} 次模型。重新拆解最多调用 8 次。</p>${warning}`,
       '开始会议',
-      (f) => act('meeting', f)
+      (f) => act('meeting', { ...f, teamVersion: db.project.teamVersion })
     )
   }
   if (a === 'walkthrough') {
@@ -756,7 +782,11 @@ function assigned(member) {
         ? reviewers(t).some((v) => v.verdict === 'change')
         : t.reviews[member]?.verdict === 'change')
   )
-  return { tasks, reviews, objections }
+  const oversight =
+    member === 'pm'
+      ? db.topics.filter((t) => t.job || t.status !== 'decided' || t.tasks.some((x) => !x.done))
+      : []
+  return { tasks, reviews, objections, oversight }
 }
 function organization(overview) {
   const p = db.project
@@ -766,17 +796,27 @@ function organization(overview) {
   const effective = db.topics.filter((t) => t.status === 'decided')
   const members = p.members
     .map((m) => {
-      const { tasks, reviews, objections } = assigned(m.id)
-      const status = objections.length
-        ? tag('change', m.id === 'pm' ? '待协调' : '有异议')
-        : reviews.length
-          ? tag('sample', '待评审')
-          : tasks.length
-            ? tag('agree', '有任务')
-            : tag('', '暂无待办')
+      const { tasks, reviews, objections, oversight } = assigned(m.id)
+      const live = oversight.find((t) => t.job)
+      const status = live
+        ? tag('agree', '运行中')
+        : objections.length
+          ? tag('change', m.id === 'pm' ? '待协调' : '有异议')
+          : reviews.length
+            ? tag('sample', '待评审')
+            : tasks.length
+              ? tag('agree', '有任务')
+              : oversight.length
+                ? tag('sample', '跟进中')
+                : tag('', '暂无待办')
       const headline =
-        objections[0]?.title || reviews[0]?.title || tasks[0]?.title || '暂无当前事项'
-      return `<button class="employee" data-a="person" data-id="${esc(m.id)}"><div class="spread"><div class="row">${avatar(m.id)}<div><b>${esc(m.id)}</b><small>${esc(m.role)}</small></div></div>${status}</div><p>${esc(m.scope)}</p>
+        live?.job.stage ||
+        objections[0]?.title ||
+        reviews[0]?.title ||
+        tasks[0]?.title ||
+        oversight[0]?.title ||
+        '暂无当前事项'
+      return `<button class="employee" data-a="person" data-id="${esc(m.id)}"><div class="spread"><div class="row">${avatar(m.id)}<div><b>${esc(m.id)}</b><small>${esc(m.role)}</small></div></div>${status}</div><div class="member-explain"><p>${esc(m.scope)}</p>${db.modes.codex ? `<small class="model-tag">${window.OneiroiChoices.label(p.profiles[m.id])}${m.id !== 'pm' && !p.profiles[m.id].managed ? icon('pin') : ''}</small>` : ''}</div>
        <div class="now">${icon(objections.length ? 'room' : 'todo')}<span>${esc(headline)}</span></div></button>`
     })
     .join('')
@@ -801,7 +841,7 @@ function organization(overview) {
         .join('')}</div>`
         : ''
     }
-    <div class="spread"><h2>${overview ? '项目团队' : '成员与身份'}</h2>${btn('editTeam', '调整人员', 'outline', '', 'edit')}</div>
+    ${window.OneiroiChoices.actions(p)}
     ${p.summary ? `<p class="reason">${esc(p.summary)}</p>` : ''}
     ${!overview || p.members.length > 6 ? `<div class="member-filter"><input type="search" id="memberSearch" placeholder="搜索职责、成员 ID 或事项…" aria-label="筛选成员"><small id="visibleCount">${p.members.length} 位成员</small></div>` : ''}
     <div class="employees">${members}</div>
@@ -832,12 +872,12 @@ function organization(overview) {
     <p>所有成员共享本项目的议题和已生效决策。个人目录与代码仓库分开，模型不会自动读笔记或修改代码。成员 ID 在项目内唯一。</p></details>
     </div>`
 }
-function memberField(m = {}, edit = false) {
+function memberField(m = {}, edit = false, config) {
   return `<div class="member-form">
   <div class="row"><input name="mid" aria-label="成员 ID" pattern="[a-z][a-z0-9_\\-]{0,30}" required placeholder="职责 ID，如 dev-api" value="${esc(m.id)}" ${edit ? 'readonly' : ''}>
   <input name="mrole" aria-label="岗位" required maxlength="64" placeholder="岗位" value="${esc(m.role)}">
   ${m.id === 'pm' ? '' : btn('removeMember', '<span aria-label="移除成员"></span>', '', '', 'close')}</div>
-  <textarea name="mscope" required maxlength="1600" rows="2" aria-label="职责" placeholder="负责什么，边界在哪里，向谁交付">${esc(m.scope)}</textarea></div>`
+  <textarea name="mscope" required maxlength="1600" rows="2" aria-label="职责" placeholder="负责什么，边界在哪里，向谁交付">${esc(m.scope)}</textarea>${db.modes.codex ? window.OneiroiChoices.controls(m.id || '', config, 'member') : ''}</div>`
 }
 function extractMembers(f) {
   return f.getAll('mid').map((id, i) => ({
@@ -847,8 +887,8 @@ function extractMembers(f) {
     scope: f.getAll('mscope')[i]
   }))
 }
-function teamForm(members, edit = false) {
-  return `<div id="members">${members.map((m) => memberField(m, edit)).join('')}</div>${btn('addMember', '增加成员', 'text', '', 'plus')}`
+function teamForm(members, edit = false, config) {
+  return `<div id="members">${members.map((m) => memberField(m, edit, config?.[m.id])).join('')}</div>${btn('addMember', '增加成员', 'text', '', 'plus')}`
 }
 async function switchProject(pid) {
   window.OneiroiStaff.leaveIntake()
@@ -878,10 +918,17 @@ function projectAction(action, id, el) {
   if (action === 'editTeam') {
     return modal(
       '调整团队成员',
-      `<p>成员 ID 是持久身份。请先修订分工或完成交付，再调离相关成员。旧笔记与工作区将保留。</p>${teamForm(db.project.members, true)}`,
+      `<p>成员 ID 是持久身份。请先修订分工或完成交付，再调离相关成员。旧笔记与工作区将保留。</p>${teamForm(db.project.members, true, db.project.profiles)}`,
       '保存调整',
       async (_, f) => {
-        await api({ action: 'project_update', actor: 'human', members: extractMembers(f) })
+        const members = extractMembers(f)
+        await api({
+          action: 'project_update',
+          actor: 'human',
+          members,
+          teamVersion: db.project.teamVersion,
+          profiles: window.OneiroiChoices.settings(members)
+        })
         toast('已更新成员与职责')
       }
     )
@@ -896,12 +943,23 @@ function projectAction(action, id, el) {
       `${esc(m.id)} · ${esc(m.role)}`,
       `<p>${esc(m.scope)}</p>
       <div class="tags">${tag('sample', `${db.project.id} / ${m.id}`)}${tag('', `${jobs.tasks.length} 项任务`)}${tag('', `${jobs.reviews.length} 项待审`)}</div>
+      ${
+        db.modes.codex
+          ? `<div class="individual-choice"><label>Codex 模型与推理强度</label>${window.OneiroiChoices.controls(m.id, db.project.profiles[m.id])}
+      <small>${m.id === 'pm' ? '由你控制，应用于 PM 规划、调配和会议纪要。' : '手动调整后锁定，开启「由 PM 调配」可交还权限。'}</small></div>`
+          : ''
+      }
       <label>当前事项</label>
-      ${[...new Set([...jobs.reviews, ...jobs.objections, ...jobs.tasks.map((x) => x.topic)])].map((t) => btn('topic', `${esc(t.title)} ↗`, 'text', t.id)).join('') || '<p>暂无待办。</p>'}
+      ${[...new Set([...jobs.reviews, ...jobs.objections, ...jobs.oversight, ...jobs.tasks.map((x) => x.topic)])].map((t) => btn('topic', `${esc(t.title)} ↗`, 'text', t.id)).join('') || '<p>暂无待办。</p>'}
       <label>发给我的消息</label>${mail.map((x) => entry(x)).join('') || '<p>暂无定向消息。</p>'}
       <label>身份与交付目录</label><pre>${esc(db.directory)}/people/${esc(m.id)}/
 identity.json · context.md · workspace/</pre>
-      ${btn('mcp', '连接此身份的 MCP', 'outline', id, 'plug')}`
+      ${btn('mcp', '连接此身份的 MCP', 'outline', id, 'plug')}`,
+      db.modes.codex ? '保存模型设置' : '',
+      async () => {
+        await window.OneiroiChoices.save(window.OneiroiChoices.settings())
+        toast('下一次运行使用新设置')
+      }
     )
   }
 }

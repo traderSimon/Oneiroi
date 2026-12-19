@@ -71,6 +71,8 @@ const defaultDraft = () => ({
   allowCodeSearch: false,
   references: [],
   mode: db.modes.codex ? 'codex' : db.modes.claude ? 'claude' : 'manual',
+  pmProfile: window.OneiroiChoices.fallback(true),
+  autonomy: { staffing: true, tuning: true, persistent: false },
   auto: true
 })
 const basename = (p) =>
@@ -114,7 +116,7 @@ function renderSidebar() {
   <nav>${nav('org', '团队总览')}${nav('team', '成员与身份', db.project.members.length)}${nav('pm', 'PM 跟进')}${nav('tasks', '任务看板', countTasks() || '')}${nav('book', '知识库')}</nav>
   <div class="sidehead spread">会议室${btn('new', '<span class="sr">新建议题</span>', '', '', 'plus')}</div>
   <div class="topic-links">${db.topics.map((t) => btn('topic', `<span class="dot ${t.status}"></span><span>${esc(t.title)}</span>`, `nav recent ${view === 'room' && t.id === active ? 'active' : ''}`, t.id)).join('') || btn('new', '新建议题', 'nav', '', 'plus')}</div>
-  <div class="bottom">${btn('mcp', '连接 MCP', 'nav', '', 'plug')}${nav('guide', '协作指南')}<div class="version row"><i class="dot online"></i>本机服务 <span>v0.2.0</span></div></div>`
+  <div class="bottom">${btn('mcp', '连接 MCP', 'nav', '', 'plug')}${nav('guide', '协作指南')}<div class="version row"><i class="dot online"></i>本机服务 <span>v0.3.0</span></div></div>`
   $('#sidebar').scrollTop = folded
 }
 function resetIntake() {
@@ -222,6 +224,7 @@ function composeProject() {
         .join('')}</select></label>
       <button id="startStaff" type="submit" class="round-send" aria-label="${model ? '让 PM 组队' : '手动分工'}" title="发送 ⌘ Enter" ${d.brief.trim() ? '' : 'disabled'}>${icon('arrow')}</button>
     </div></div>
+    ${d.mode === 'codex' ? window.OneiroiChoices.controls('pm', d.pmProfile, 'draft') : ''}
   </form>
   <div class="preferences">${model ? `<label class="toggle"><input id="direct" type="checkbox" ${d.auto ? 'checked' : ''}><i></i>自动建队</label><span id="directHelp">${d.auto ? 'PM 有疑问时会先问你' : '先看分工，确认后再建队'}</span>` : '<span>手动设置岗位和交付内容，不调用模型。</span>'}
   <span class="keyhint">⌘ ↵ 发送</span></div>
@@ -241,24 +244,36 @@ function progress(j) {
   <time id="jobClock">${elapsed((busy ? Date.now() : j.updated) - j.started)}</time>${icon('down')}</span></summary>
   <ol>${j.events.map((e) => `<li><time>${new Date(e.at).toLocaleTimeString('zh-CN', { hour12: false })}</time>${esc(e.message)}</li>`).join('')}</ol></details>`
 }
-function pmCaption() {
-  return `<div class="pm-byline"><img src="/mark.svg" alt=""><b>PM</b><small>${engineNames[intake.mode]}</small></div>`
+function pmCaption(turn = intake) {
+  const mode = turn.mode || intake.mode
+  return `<div class="pm-byline"><img src="/mark.svg" alt=""><b>PM</b><small>${engineNames[mode]}${mode === 'codex' && turn.pmProfile ? ` · ${window.OneiroiChoices.label(turn.pmProfile)}` : ''}</small></div>`
+}
+function followupControls(settings) {
+  if (intake.mode !== 'codex') {
+    return ''
+  }
+  return window.OneiroiChoices.controls('pm', settings || intake.pmProfile, 'followup')
+}
+function followupProfile() {
+  const picker = $('#page .run-choice[data-scope="followup"]')
+  return picker ? window.OneiroiChoices.read(picker) : undefined
 }
 function restoredPrompt(label, answer) {
   return `<div class="you">${label ? `<small>${esc(label)}</small>` : ''}<p>${esc(answer)}</p></div>`
 }
-function questionView(q) {
+function questionView(q, settings) {
   return `<h2>${esc(q.question)}</h2><p>${esc(q.summary)}</p>
     <div class="suggestions">${q.options.map((txt, i) => btn('staff-pick', `<b>${i + 1}</b><span>${esc(txt)}</span>${i === selectedOption ? icon('check') : ''}`, `answer-option ${i === selectedOption ? 'chosen' : ''}`, i)).join('')}</div>
     <form id="answerForm" class="briefbox compact">
     <textarea id="reply" aria-label="回复 PM" rows="2" maxlength="1200" placeholder="点选上面的建议，或直接写下你的回答…" required>${esc(replyText)}</textarea>
+    ${followupControls(settings)}
     <div class="spread">${btn('staff-decide', '交给 PM 决定', 'quiet', '', 'bolt')}<button class="round-send" aria-label="发送回答" ${replyText.trim() ? '' : 'disabled'}>${icon('arrow')}</button></div></form>`
 }
 function planView(j) {
   const p = j.plan
   return `<h2>${j.mode === 'manual' ? '配置项目成员' : `建议由 PM 和 ${p.members.length} 名成员协作`}</h2>
   <p>${esc(p.summary)}</p>
-  <div class="roster-preview">${p.members.map((m) => `<div>${avatar(m.id)}<div><b>${esc(m.id)}</b><small>${esc(m.role)}</small><p>${esc(m.scope)}</p></div></div>`).join('')}</div>
+  <div class="roster-preview">${p.members.map((m) => `<div>${avatar(m.id)}<div><b>${esc(m.id)}</b><small>${esc(m.role)}${j.mode === 'codex' ? ` · ${window.OneiroiChoices.label(p.profiles?.[m.id])}` : ''}</small><p>${esc(m.scope)}</p></div></div>`).join('')}</div>
   <div class="kickoff"><b>启动议题</b><p>${esc(p.kickoff)}</p></div>
   <div class="actions">${btn('staff-accept', '确认并建队', 'primary', '', 'check')}${btn('staff-editTeam', '调整分工', 'outline', '', 'edit')}${btn('staff-edit', '修改需求', 'quiet')}</div>`
 }
@@ -275,6 +290,7 @@ function resultView(j) {
   if (j.state === 'cancelled' || j.state === 'failed') {
     return `<section class="failure"><h2>${j.state === 'failed' ? '组队没有完成' : '已停止组队'}</h2>
     <p>${esc(j.error || '需求和补充回答都还在，可以继续组队。')}</p>
+    ${followupControls()}
     <div class="actions">${btn('staff-retry', '重新尝试', 'primary', '', 'retry')}${btn('staff-edit', '修改需求', 'outline', '', 'edit')}${j.mode !== 'manual' ? btn('staff-manual', '改为手动分工', 'quiet') : ''}</div></section>`
   }
   return `<div class="waitline"><div><span id="waitingMessage" role="status">${j.state === 'creating' ? '正在建立项目空间' : '你可以切换到其他页面，回来后继续。'}</span><small id="connected"></small></div>
@@ -290,7 +306,7 @@ function renderIntake() {
   const j = intake
   $('#page').innerHTML = `<section class="intake thread">
     ${restoredPrompt(j.repo ? window.OneiroiRepos.repoPaths(j).map(basename).join(' · ') + (j.references.length ? ` · ${j.references.length} 段代码` : '') : '', j.brief)}
-    ${j.replies.map((p) => `${pmCaption()}<h3>${esc(p.question)}</h3><p>${esc(p.summary)}</p>${restoredPrompt('', p.answer)}`).join('')}
+    ${j.replies.map((p) => `${pmCaption(p)}<h3>${esc(p.question)}</h3><p>${esc(p.summary)}</p>${restoredPrompt('', p.answer)}`).join('')}
     ${pmCaption()}${progress(j)}<div class="response">${resultView(j)}</div>
     <div class="inlineError" role="alert" hidden></div></section>`
   tick()
@@ -298,6 +314,10 @@ function renderIntake() {
 
 let lastSuccess = 0
 function tick() {
+  const run = $('#runElapsed')
+  if (run?.dataset.started) {
+    run.textContent = `${elapsed(Date.now() - Date.parse(run.dataset.started))} · `
+  }
   if (view !== 'staff' || !isBusy(intake) || !$('#jobClock')) {
     return
   }
@@ -461,6 +481,9 @@ async function updateIntake(params, quiet = false) {
   }
 }
 function sendAction(op, extra = {}) {
+  if ((op === 'answer' || op === 'retry') && extra.mode !== 'manual') {
+    extra = { ...extra, pmProfile: followupProfile() }
+  }
   return updateIntake({ op, id: intake.id, rev: intake.rev, attempt: intake.attempt, ...extra })
 }
 function pollIntake() {
@@ -522,10 +545,15 @@ function editPlan() {
   modal(
     '调整分工',
     `<p>PM 已在岗。用能说明分工的英文标识区分成员，例如 dev、dev-api、qa。每位成员只属于本团队。</p>
-  ${teamForm(plan.members)}${field('kickoff', '启动议题', plan.kickoff)}`,
+  ${teamForm(plan.members, false, plan.profiles)}${field('kickoff', '启动议题', plan.kickoff)}`,
     '保存并建队',
     async (data, f) => {
-      await sendAction('accept', { members: extractMembers(f), kickoff: data.kickoff })
+      const members = extractMembers(f)
+      await sendAction('accept', {
+        members,
+        profiles: window.OneiroiChoices.settings(members),
+        kickoff: data.kickoff
+      })
     }
   )
 }
@@ -543,7 +571,7 @@ async function handleIntake(a, id, el) {
     return modal(
       'PM 怎么组队？',
       `<p>写下目标、限制和验收条件。PM 根据交付物确定人数与职责。如果关键信息会影响分工，PM 最多提两次问题。你可以直接回答，也可以让 PM 决定。</p><p>默认由 PM 直接建队，关闭“自动建队”就能先看建议、增删岗位。启动议题需要评审，建队不会自动修改代码。</p>
-  <p>模型使用本机 CLI 登录和额度。每轮发送项目目标、问答、受跟踪目录概览和你选取的代码片段。若不希望使用模型，请选择手动分工。</p><p>每次建队都会建立独立身份、工作区与成员连接。即使都有 dev，两个团队的工作记录也分开。</p>`
+  <p>Codex 的型号与强度可分别选择。持续模式会持续处理这一次请求，直到完成或停止。切换页面后仍可运行，退出应用会中断。PM 权限决定能否补人、调离空闲成员或替员工配置模型。手动更改员工配置会锁定该岗位。</p><p>模型使用本机 CLI 登录和额度。每轮发送项目目标、问答、受跟踪目录概览和你选取的代码片段。若不希望使用模型，请选择手动分工。</p><p>每次建队都会建立独立身份、工作区与成员连接。即使都有 dev，两个团队的工作记录也分开。</p>`
     )
   }
   if (a === 'staff-resume') {
@@ -601,7 +629,7 @@ async function handleIntake(a, id, el) {
   if (a === 'staff-pick') {
     selectedOption = Number(id)
     replyText = intake.question.options[selectedOption]
-    $('.response').innerHTML = questionView(intake.question)
+    $('.response').innerHTML = questionView(intake.question, followupProfile())
     $('#reply').focus()
     return
   }
@@ -636,6 +664,8 @@ async function handleIntake(a, id, el) {
       title,
       brief: [brief, ...more].join('\n\n'),
       mode,
+      pmProfile: intake.pmProfile || window.OneiroiChoices.fallback(true),
+      autonomy: intake.autonomy || { staffing: false, tuning: false, persistent: false },
       repo,
       repos: window.OneiroiRepos.repoPaths(intake),
       references,
