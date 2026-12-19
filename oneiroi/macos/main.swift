@@ -5,12 +5,20 @@ import UniformTypeIdentifiers
 private let environment = ProcessInfo.processInfo.environment
 private let smoke = CommandLine.arguments.contains("--smoke")
 private let hidden = smoke || environment["ORCA_BACKGROUND_LAUNCH"] == "1"
-private let port = hidden ? UInt16(environment["ONEIROI_PORT"] ?? "19827") ?? 19827 : 19827
+private let trial = Bundle.main.bundleIdentifier == "io.oneiroi.mac.trial"
+private let product = trial ? "Oneiroi 试用" : "Oneiroi"
+private let defaultPort: UInt16 = trial ? 19828 : 19827
+private let port = hidden ? UInt16(environment["ONEIROI_PORT"] ?? "") ?? defaultPort : defaultPort
 private let origin = URL(string: "http://127.0.0.1:\(port)/")!
 private let home = FileManager.default.homeDirectoryForCurrentUser
-private let dataPath = environment["ONEIROI_HOME"].map {
-    URL(fileURLWithPath: ($0 as NSString).expandingTildeInPath)
-} ?? home.appendingPathComponent(".local/share/oneiroi")
+// A trial launch must not inherit another instance's project directory or login token.
+private let dataPath: URL = {
+    if trial && !smoke { return home.appendingPathComponent(".local/share/oneiroi-trial") }
+    return environment["ONEIROI_HOME"].map {
+        URL(fileURLWithPath: ($0 as NSString).expandingTildeInPath)
+    } ?? home.appendingPathComponent(".local/share/oneiroi")
+}()
+private let tokenOverride: String? = trial ? nil : environment["ONEIROI_TOKEN"]
 private let binDirs = ["/Library/Frameworks/Python.framework/Versions/Current/bin",
                        "/opt/homebrew/bin", "/usr/local/bin",
                        home.appendingPathComponent(".local/bin").path]
@@ -29,9 +37,11 @@ private func launchService() throws -> Process {
     child.currentDirectoryURL = root
     let keys = ["HOME", "LANG", "LC_ALL", "TMPDIR", "SSL_CERT_FILE", "SSL_CERT_DIR",
                 "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy",
-                "ONEIROI_HOME", "ONEIROI_TOKEN", "CODEX_HOME", "CLAUDE_CONFIG_DIR", "SSH_AUTH_SOCK", "GH_CONFIG_DIR"]
+                "CODEX_HOME", "CLAUDE_CONFIG_DIR", "SSH_AUTH_SOCK", "GH_CONFIG_DIR"]
     var env = environment.filter { keys.contains($0.key) }
     env["PATH"] = binDirs.joined(separator: ":")
+    env["ONEIROI_HOME"] = dataPath.path
+    env["ONEIROI_TOKEN"] = tokenOverride
     child.environment = env
     child.standardInput = FileHandle.nullDevice
     child.standardOutput = FileHandle.nullDevice
@@ -70,7 +80,7 @@ final class Workbench: NSObject, NSApplicationDelegate, WKNavigationDelegate, WK
         let frame = NSRect(x: 0, y: 0, width: 1240, height: 820)
         window = NSWindow(contentRect: frame, styleMask: [.titled, .closable, .miniaturizable, .resizable],
                           backing: .buffered, defer: false)
-        window.title = "Oneiroi · 正在连接本地团队…"
+        window.title = "\(product) · 正在连接本地团队…"
         window.isReleasedWhenClosed = false
         window.contentMinSize = NSSize(width: 680, height: 480)
         window.center()
@@ -98,7 +108,7 @@ final class Workbench: NSObject, NSApplicationDelegate, WKNavigationDelegate, WK
             signalSources.append(source)
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + 20) {
-            if !self.ready { self.fail("启动超时。请检查 Python 3.10+、数据目录和本机 19827 端口。") }
+            if !self.ready { self.fail("启动超时。请检查 Python 3.10+、数据目录和本机 \(port) 端口。") }
         }
         probe()
     }
@@ -113,7 +123,7 @@ final class Workbench: NSObject, NSApplicationDelegate, WKNavigationDelegate, WK
                 if let data, let response = response as? HTTPURLResponse {
                     guard response.statusCode == 200,
                           (try? JSONDecoder().decode([String:String].self, from: data)) == ["app":"oneiroi"]
-                    else { return self.fail("本机 19827 端口正被其他服务使用。") }
+                    else { return self.fail("本机 \(port) 端口正被其他服务使用。") }
                     guard response.value(forHTTPHeaderField: "X-Oneiroi-Version") == "0.7.0"
                     else { return self.fail("检测到其他版本的团队服务，请先退出旧版本，再打开 Oneiroi。") }
                     self.webView.load(URLRequest(url: origin, cachePolicy: .reloadIgnoringLocalCacheData))
@@ -121,7 +131,7 @@ final class Workbench: NSObject, NSApplicationDelegate, WKNavigationDelegate, WK
                     if child.terminationStatus == 75 {
                         return self.fail("团队数据目录正在使用。请回到已打开的 Oneiroi，或在任务完成后退出原服务再试。")
                     }
-                    self.fail("无法启动服务。请检查 Python 3.10+、数据目录和本机 19827 端口。")
+                    self.fail("无法启动服务。请检查 Python 3.10+、数据目录和本机 \(port) 端口。")
                 } else {
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { self.probe() }
                 }
@@ -155,7 +165,7 @@ final class Workbench: NSObject, NSApplicationDelegate, WKNavigationDelegate, WK
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         let file = dataPath.appendingPathComponent("token")
-        let expected = environment["ONEIROI_TOKEN"].flatMap { $0.isEmpty ? nil : $0 }
+        let expected = tokenOverride.flatMap { $0.isEmpty ? nil : $0 }
             ?? (try? String(contentsOf: file, encoding: .utf8))?.trimmingCharacters(in: .whitespacesAndNewlines)
         webView.evaluateJavaScript("document.querySelector('meta[name=local-access]')?.content") { value, _ in
             guard let expected, !expected.isEmpty, value as? String == expected else {
@@ -163,7 +173,7 @@ final class Workbench: NSObject, NSApplicationDelegate, WKNavigationDelegate, WK
             }
             guard let url = webView.url, url == origin else { return }
             self.trusted = true
-            self.window.title = "Oneiroi · 团队工作台"
+            self.window.title = "\(product) · 团队工作台"
             if smoke { self.checkRendering() } else { self.ready = true }
         }
     }
@@ -316,11 +326,11 @@ final class Workbench: NSObject, NSApplicationDelegate, WKNavigationDelegate, WK
             bar.addItem(withTitle: title, action: nil, keyEquivalent: "").submenu = menu
             return menu
         }
-        let app = submenu("Oneiroi")
-        app.addItem(withTitle: "关于 Oneiroi", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
+        let app = submenu(product)
+        app.addItem(withTitle: "关于 \(product)", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
         app.addItem(.separator())
-        app.addItem(withTitle: "隐藏 Oneiroi", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
-        app.addItem(withTitle: "退出 Oneiroi", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        app.addItem(withTitle: "隐藏 \(product)", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
+        app.addItem(withTitle: "退出 \(product)", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         let file = submenu("文件")
         file.addItem(withTitle: "选择仓库并组队…", action: #selector(chooseRepository), keyEquivalent: "o").target = self
         file.addItem(withTitle: "关闭窗口", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")

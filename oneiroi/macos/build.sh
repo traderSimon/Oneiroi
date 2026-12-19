@@ -3,12 +3,19 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 src="$(cd .. && pwd -P)"
-dest="${1:-$(cd ../../.. && pwd -P)/Oneiroi.app}"
-if [[ "${dest##*/}" != Oneiroi.app || -L "$dest" ]]; then
-  echo "Expected a non-symlink destination named Oneiroi.app" >&2
+product=Oneiroi
+identifier=io.oneiroi.mac
+if [[ "${1:-}" == --trial ]]; then
+  shift
+  product="Oneiroi 试用"
+  identifier=io.oneiroi.mac.trial
+fi
+dest="${1:-$(cd ../../.. && pwd -P)/$product.app}"
+if [[ $# -gt 1 || "${dest##*/}" != "$product.app" || -L "$dest" ]]; then
+  echo "Expected a non-symlink destination named $product.app" >&2
   exit 1
 fi
-if [[ -e "$dest" ]] && [[ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$dest/Contents/Info.plist" 2>/dev/null || true)" != io.oneiroi.mac ]]; then
+if [[ -e "$dest" ]] && [[ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$dest/Contents/Info.plist" 2>/dev/null || true)" != "$identifier" ]]; then
   echo "Refusing to replace an unrelated bundle" >&2
   exit 1
 fi
@@ -21,6 +28,11 @@ bundle="$temp/Oneiroi.app"
 resources="$bundle/Contents/Resources"
 mkdir -p "$bundle/Contents/MacOS" "$resources/oneiroi/web"
 cp Info.plist "$bundle/Contents/"
+if [[ "$identifier" != io.oneiroi.mac ]]; then
+  plutil -replace CFBundleIdentifier -string "$identifier" "$bundle/Contents/Info.plist"
+  plutil -replace CFBundleName -string "$product" "$bundle/Contents/Info.plist"
+  plutil -replace CFBundleDisplayName -string "$product" "$bundle/Contents/Info.plist"
+fi
 cp "$src/LICENSE" "$resources/oneiroi/LICENSE"
 plutil -lint "$bundle/Contents/Info.plist"
 swiftc -O -target "$(uname -m)-apple-macosx13.0" -module-cache-path "$temp/modules" \
