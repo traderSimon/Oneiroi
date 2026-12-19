@@ -278,7 +278,7 @@ function taskCards(t, global = false) {
     .map(
       (x) => `<div class="card task-receipt" id="task-${esc(t.id)}-${esc(x.id)}">
     <div class="spread"><div class="row">${avatar(x.owner)}<b>${role(x.owner)}</b>${tag(t.status === 'decided' && x.done ? 'agree' : '', window.OneiroiDrive.taskState(t, x))}</div>
-    ${!t.job && !x.done && t.status === 'decided' ? btn('complete', '登记交付', 'outline', `${t.id}/${x.id}`) : ''}</div>
+    ${!t.job && !x.done && t.status === 'decided' && (x.after || []).every((n) => t.tasks[n - 1].done) ? btn('complete', '登记交付', 'outline', `${t.id}/${x.id}`) : ''}</div>
     <p>${esc(x.title)}</p>${window.OneiroiDesk.task(t, x)}${window.OneiroiDrive.results(t, x)}${x.evidence && !x.attempts?.at(-1)?.git ? `<small>交付证据 · ${esc(x.evidence)}</small>` : ''}
     ${global ? btn('topic', `${esc(t.title)} ↗`, 'text', t.id) : ''}</div>`
     )

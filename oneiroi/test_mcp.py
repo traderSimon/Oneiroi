@@ -2,17 +2,20 @@
 import json
 import os
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from io import BytesIO
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
 import threading
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-from app import create_server
+from app import Handler as WorkbenchHandler, create_server
+from projects import Projects
 from roster import ACTIVE
-from team_mcp import LEGACY, MODERN, PREFIX, TeamError, Workbench
+from team_mcp import DEFAULT_URL, LEGACY, MODERN, PREFIX, TeamError, Workbench, invoke
 
 
 TOKEN = "test-only-local-token"
@@ -88,6 +91,53 @@ def output(msg):
     if result.get("isError"):
         raise AssertionError(result)
     return json.loads(result["content"][0]["text"])
+
+
+class TestReceiptAccess(unittest.TestCase):
+    def test_known_attempt_does_not_grant_permission_to_start(self):
+        self.addCleanup(ACTIVE.reset, ACTIVE.set(None))
+        home = tempfile.TemporaryDirectory()
+        self.addCleanup(home.cleanup)
+        projects = Projects(home.name)
+        board = projects.board("demo")
+        key = board.act(dict(action="open", actor="pm", **OPEN))
+        target = dict(id=key, version=1)
+        for actor in OPEN["reviewers"]:
+            board.act(dict(target, action="review", actor=actor, verdict="agree", reason="已核对"))
+        board.act(dict(target, action="publish", actor="pm", conclusion="按实付", impact="账单", revisit="新增优惠"))
+
+        # Keep both HTTP endpoints and the member authentication checks, without a listening socket.
+        def connect(client):
+            request = BytesIO()
+
+            def response(mode):
+                reply = BytesIO()
+                stream = SimpleNamespace(makefile=lambda *args: BytesIO(request.getvalue()), sendall=reply.write)
+                server = SimpleNamespace(server_port=client.port, token=TOKEN, projects=projects)
+                WorkbenchHandler(stream, ("127.0.0.1", 0), server)
+                return BytesIO(reply.getvalue())
+
+            client.sock = SimpleNamespace(sendall=request.write, makefile=response, close=lambda: None)
+
+        with patch("team_mcp.select_project", return_value=None):
+            operator = Workbench("dev", DEFAULT_URL, TOKEN)
+        with patch("team_mcp.HOME", Path(home.name)), patch("team_mcp.select_project", projects.load), \
+                patch("http.client.HTTPConnection.connect", connect):
+            dev = Workbench("dev", DEFAULT_URL, "member")
+            qa = Workbench("qa", DEFAULT_URL, "member")
+            claim = invoke(dev, "task_claim", dict(target, task="v1-1", executor="isolated"))
+            receipt = dict(target, task="v1-1", attempt=claim["attempt"])
+            request = dict(receipt, action="task_start", actor="dev")
+            before = board.read()
+            for caller, data in ((operator, request), (operator, dict(request, actor="human")),
+                                 (qa, request), (dev, dict(request, project=PROJECT))):
+                with self.assertRaises(TeamError):
+                    caller._request(data)
+                self.assertEqual(board.read(), before)
+            started = invoke(dev, "task_start", receipt)
+            self.assertEqual(invoke(dev, "task_start", receipt), started)
+            latest = invoke(dev, "my_tasks", {})["items"][0]["tasks"][0]["latest"]
+            self.assertEqual(latest["executionStartedAt"], started["executionStartedAt"])
 
 
 class TestMCP(unittest.TestCase):
@@ -280,7 +330,7 @@ class TestMCP(unittest.TestCase):
         for response in self.exchange(*actions, modern=True):
             self.assertTrue(output(response)["ok"])
         self.assertEqual([d["action"] for d in self.server.writes], ["message", "review", "complete", "draft", "pause"])
-        for req, (_, params) in zip(self.server.writes, actions):
+        for req, (_, params) in zip(self.server.writes, actions, strict=True):
             self.assertEqual(req, {"action": req["action"], "actor": "qa", **params["arguments"]})
         opened = output(self.exchange(call("topic_open", **OPEN), role="pm")[0])
         self.assertEqual(opened["id"], "T2")
@@ -371,6 +421,49 @@ class TestMCP(unittest.TestCase):
         self.assertNotIn("采访", str(run("demo", "qa", "discussion_read", id=key)))
         self.assertFalse(run("demo", "qa", "knowledge_search", query="城市周报")["items"])
         self.assertFalse(run(pid, "pm", "knowledge_search", query="退款")["items"])
+
+    def test_only_the_claiming_project_member_can_report_start_and_read_back_proof(self):
+        server = self.start_workbench()
+        other = server.projects.create(dict(title="另一个项目", brief="相同的职责和任务编号", members=[
+            dict(id=k, name=k, role=k, scope=k) for k in ("dev", "qa")]))["id"]
+        target = dict(id="T-001", version=1)
+        task = dict(target, task="v1-1")
+        attempts = {}
+        for pid in ("demo", other):
+            board = server.projects.board(pid)
+            board.act(dict(action="open", actor="pm", title="退款", goal="验算", reviewers=["qa"],
+                           tasks=[dict(title="编写样例", owner="dev")]))
+            board.act(dict(target, action="review", actor="qa", verdict="agree", reason="可验算"))
+            board.act(dict(target, action="publish", actor="pm", conclusion="按实付", impact="账单", revisit="新增折扣"))
+            claimed, tasks = self.exchange(call("task_claim", **task, executor="isolated"), call("my_tasks"),
+                                           role="dev", home=self.home, project=pid)
+            attempts[pid] = output(claimed)["attempt"]
+            latest = output(tasks)["items"][0]["tasks"][0]["latest"]
+            self.assertEqual((latest["project"], latest["owner"], latest["state"]), (pid, "dev", "claimed"))
+            self.assertEqual(latest["claimedAt"], latest["started"])
+            self.assertNotIn("executionStartedAt", latest)
+
+        receipt = dict(task, attempt=attempts[other])
+        for pid, role in (("demo", "dev"), (other, "qa")):
+            denied, = self.exchange(call("task_start", **receipt), role=role, home=self.home, project=pid)
+            self.assertTrue(denied["result"]["isError"])
+        missing, forged, started, repeated, tasks, completed, done = self.exchange(
+            call("task_start", **task), call("task_start", **receipt, actor="dev"),
+            call("task_start", **receipt), call("task_start", **receipt), call("my_tasks"),
+            call("task_complete", **receipt, evidence="样例符合实付金额"), call("my_tasks"),
+            role="dev", project=other, home=self.home, modern=True)
+        for denied in (missing, forged):
+            self.assertTrue(denied["result"]["isError"])
+        self.assertEqual(output(started), output(repeated))
+        latest = output(tasks)["items"][0]["tasks"][0]["latest"]
+        self.assertEqual((latest["id"], latest["topic"], latest["task"], latest["version"]),
+                         (attempts[other], "T-001", "v1-1", 1))
+        self.assertEqual(latest["executionStartedAt"], output(started)["executionStartedAt"])
+        self.assertTrue(output(completed)["ok"])
+        result = output(done)["items"][0]["tasks"][0]
+        self.assertEqual((result["done"], result["evidence"]), (True, "样例符合实付金额"))
+        self.assertEqual(result["latest"]["executionStartedAt"], latest["executionStartedAt"])
+        self.assertNotIn("executionStartedAt", server.board.read()[0]["tasks"][0]["attempts"][0])
 
     def test_real_workbench_review_revise_deliver_pause(self):
         server = self.start_workbench()

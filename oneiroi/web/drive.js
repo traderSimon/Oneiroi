@@ -11,6 +11,7 @@ Object.assign(labels, {
   started: '开始处理',
   assigned: '分派任务',
   claim: '执行端接手',
+  task_start: '执行端开工',
   submitted: '提交文件',
   commit: '本地提交',
   blocked: '待处理',
@@ -98,6 +99,11 @@ window.OneiroiDrive = (() => {
       }
       return reviewers(t).length === t.reviewers.length ? '待调整评审人' : '待评审'
     }
+    if (
+      t.tasks.some((x) => !x.done && x.attempts?.at(-1)?.state === 'claimed' && startReceipt(t, x))
+    ) {
+      return '执行端已开工'
+    }
     if (t.tasks.some((x) => !x.done && x.attempts?.at(-1)?.state === 'claimed')) {
       return '已接手'
     }
@@ -164,7 +170,8 @@ window.OneiroiDrive = (() => {
     }
     const taken = outstanding.filter((x) => x.attempts?.at(-1)?.state === 'claimed')
     if (taken.length) {
-      return `执行端已接手 ${taken.length} 项任务，等待提交证据。`
+      const working = taken.filter((x) => startReceipt(t, x)).length
+      return `执行端接手 ${taken.length} 项，其中 ${working} 项已报告开工。等待提交交付证据。`
     }
     if (
       outstanding
@@ -335,6 +342,20 @@ window.OneiroiDrive = (() => {
     }
     return ''
   }
+  function startReceipt(t, x) {
+    const a = x.attempts?.at(-1)
+    if (
+      !a?.id ||
+      a.project !== db.project.id ||
+      a.topic !== t.id ||
+      a.owner !== x.owner ||
+      a.version !== t.version ||
+      a.task !== x.id
+    ) {
+      return ''
+    }
+    return a.executionStartedAt || ''
+  }
   function taskState(t, x) {
     const record = x.attempts?.at(-1)
     if (t.status === 'paused') {
@@ -361,7 +382,7 @@ window.OneiroiDrive = (() => {
       }
       return record.executed ? '执行中' : '等待启动'
     }
-    if (record?.state === 'claimed' && record.startedAt) {
+    if (record?.state === 'claimed' && startReceipt(t, x)) {
       return '执行中'
     }
     return attempts[record?.state] || '待接单'
@@ -644,6 +665,7 @@ window.OneiroiDrive = (() => {
     activity,
     results,
     taskState,
+    startReceipt,
     messages,
     idea,
     filterMail

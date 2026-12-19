@@ -1,4 +1,5 @@
 """Durable boundaries for team messages, delegated decisions and execution receipts."""
+from concurrent.futures import ThreadPoolExecutor
 import json
 from pathlib import Path
 import subprocess
@@ -18,6 +19,7 @@ from pm_cli import consume
 from projects import Projects
 from roster import ACTIVE
 from staffing import Staffing
+from team_mcp import my_tasks
 
 
 class CoordinationBoundaries(unittest.TestCase):
@@ -50,6 +52,12 @@ class CoordinationBoundaries(unittest.TestCase):
         self.board.act(dict(**self.target, actor="qa", action="review", verdict="agree", reason="可复查"))
         self.board.act(dict(**self.target, actor="pm", action="publish", conclusion="保留旧文件",
                             impact="仅导出路径", revisit="旧文件丢失时"))
+
+    def reject_start(self, request):
+        before = self.board.read()
+        with self.assertRaises(ValueError):
+            self.board.start_task(request)
+        self.assertEqual(self.board.read(), before)
 
     def test_mail_does_not_require_a_topic_and_does_not_leak_between_members_or_teams(self):
         other = self.registry.create(self.project)["id"]
@@ -139,6 +147,121 @@ class CoordinationBoundaries(unittest.TestCase):
         answer = self.board.read()[0]["progress"]["answers"][-1]
         self.assertEqual((answer["answer"], answer["options"]["2"]), ("文本", "表格"))
 
+    def test_concurrent_start_keeps_one_receipt_across_restart(self):
+        self.publish()
+        data = dict(**self.target, actor="dev", task="v1-1")
+        with patch("board.now", return_value="2026-12-19T09:00:00+08:00"):
+            attempt = self.board.claim(dict(data, executor="isolated"))["attempt"]
+        request = dict(data, attempt=attempt)
+        with patch("board.now", return_value="2026-12-19T09:05:00+08:00"), ThreadPoolExecutor(2) as pool:
+            first, duplicate = pool.map(self.board.start_task, [request, request])
+        self.assertEqual(first, duplicate)
+        self.assertEqual(first["executionStartedAt"], "2026-12-19T09:05:00+08:00")
+        before = self.board.read()
+        record, = before[0]["tasks"][0]["attempts"]
+        self.assertEqual(record["claimedAt"], "2026-12-19T09:00:00+08:00")
+        self.assertEqual(record["started"], record["claimedAt"])
+        self.assertEqual(record["executionStartedAt"], first["executionStartedAt"])
+        self.assertEqual([m["kind"] for m in before[0]["messages"]].count("task_start"), 1)
+        self.board = Board(self.board.path)
+        with patch("board.now", return_value="2026-12-19T09:30:00+08:00"):
+            self.assertEqual(self.board.start_task(request), first)
+        self.assertEqual(self.board.read(), before)
+        self.board.act(dict(request, action="complete", evidence="输出已核对"))
+        self.reject_start(request)
+
+    def test_start_requires_the_current_owners_matching_claim(self):
+        self.publish()
+        data = dict(**self.target, actor="dev", task="v1-1")
+        self.reject_start(dict(data, attempt="unknown"))
+        request = dict(data, attempt=self.board.claim(dict(data, executor="isolated"))["attempt"])
+        for invalid in (dict(project="demo"), dict(actor="qa"), dict(version=True), dict(version=1.0),
+                        dict(task="v1-2"), dict(attempt="")):
+            with self.subTest(invalid=invalid):
+                self.reject_start(dict(request, **invalid))
+        self.board.start_task(request)
+        claim = self.board.read()[0]["tasks"][0]["attempts"][0]
+        conflicts = (dict(project="demo"), dict(topic="T-002"), dict(task="v1-2"), dict(owner="qa"),
+                     dict(version=2), dict(version=True), dict(state="working"), dict(state="external"))
+        unbound = {k: v for k, v in claim.items() if k not in ("project", "topic", "task")}
+        for invalid in [unbound, *(dict(claim, **change) for change in conflicts)]:
+            with self.subTest(invalid=invalid):
+                with self.board.transaction() as topics:
+                    topics[0]["tasks"][0]["attempts"] = [invalid]
+                self.reject_start(request)
+                with self.assertRaises(ValueError):
+                    self.board.act(dict(request, action="complete", evidence="不匹配"))
+
+    def test_legacy_claim_can_deliver_without_inventing_start_evidence(self):
+        self.publish()
+        old = dict(id=uuid4().hex, owner="dev", version=1, state="claimed", profile="外部执行端 · old",
+                   started="2026-12-18T10:00:00+08:00", detail="已确认接手，等待执行端提交证据")
+        with self.board.transaction() as topics:
+            topics[0]["tasks"][0]["attempts"] = [old]
+        request = dict(**self.target, actor="dev", task="v1-1", attempt=old["id"])
+        self.reject_start(request)
+        task = my_tasks(self.board.read(), "dev", 0, {})["items"][0]["tasks"][0]
+        self.assertEqual(task["latest"], old)
+        self.board.act(dict(request, action="complete", evidence="旧客户端已核对"))
+        done = my_tasks(self.board.read(), "dev", 0, {})["items"][0]["tasks"][0]
+        self.assertEqual((done["done"], done["evidence"]), (True, "旧客户端已核对"))
+        self.assertTrue(done["at"])
+        self.assertNotIn("executionStartedAt", done["latest"])
+
+    def test_same_owner_retry_requires_its_own_start(self):
+        self.publish()
+        data = dict(**self.target, actor="dev", task="v1-1", executor="isolated")
+        first = self.board.claim(data)
+        old = dict(first, actor="dev")
+        started = self.board.start_task(old)
+        second = self.board.claim(dict(data, previous=first["attempt"]))
+        self.reject_start(old)
+        task = my_tasks(self.board.read(), "dev", 0, {})["items"][0]["tasks"][0]
+        self.assertEqual(task["latest"]["id"], second["attempt"])
+        self.assertNotIn("executionStartedAt", task["latest"])
+        self.board.start_task(dict(second, actor="dev"))
+        self.reject_start(old)
+        topic = self.board.read()[0]
+        a, b = topic["tasks"][0]["attempts"]
+        self.assertEqual((a["state"], a["executionStartedAt"]), ("superseded", started["executionStartedAt"]))
+        self.assertEqual(b["state"], "claimed")
+        self.assertEqual([m["kind"] for m in topic["messages"]].count("task_start"), 2)
+
+    def test_pause_and_reassignment_do_not_revive_an_old_start(self):
+        self.publish()
+        first = self.board.claim(dict(**self.target, actor="dev", task="v1-1", executor="isolated"))
+        old = dict(first, actor="dev")
+        started = self.board.start_task(old)
+        self.board.act(dict(**self.target, action="pause", actor="qa", reason="旧样例无效"))
+        self.reject_start(old)
+        self.board.act(dict(**self.target, actor="pm", action="revise", summary="请运维重做样例",
+                            tasks=[dict(owner="ops", title="新样例")], reviewers=["qa"]))
+        self.target["version"] = 2
+        self.publish()
+        second = self.board.claim(dict(**self.target, actor="ops", task="v2-1", executor="new"))
+        for stale in (old, dict(second, actor="dev"), dict(second, actor="ops", attempt=first["attempt"])):
+            self.reject_start(stale)
+        topic = self.board.read()[0]
+        archived = topic["archive"][0]["tasks"][0]["attempts"][0]
+        self.assertEqual(archived["executionStartedAt"], started["executionStartedAt"])
+        self.assertNotIn("executionStartedAt", topic["tasks"][0]["attempts"][0])
+        self.board.start_task(dict(second, actor="ops"))
+        self.reject_start(old)
+
+    def test_manual_and_external_receipts_cannot_skip_an_unfinished_dependency(self):
+        topic = self.board.act(dict(action="open", actor="human", goal="复测", title="测试", reviewers=["qa"],
+                                   tasks=[dict(owner="dev", title="实现"), dict(owner="qa", title="复测", after=[1])]))
+        target = dict(id=topic, version=1)
+        self.board.act(dict(**target, actor="qa", action="review", verdict="agree", reason="可行"))
+        self.board.act(dict(**target, actor="pm", action="publish", conclusion="已核对", impact="测试", revisit="缺陷"))
+        claim = dict(**target, actor="qa", task="v1-2", executor="qa")
+        with self.assertRaisesRegex(ValueError, "前置"):
+            self.board.claim(claim)
+        with self.assertRaisesRegex(ValueError, "前置"):
+            self.board.act(dict(claim, actor="human", action="complete", evidence="提前登记"))
+        self.board.act(dict(**target, actor="dev", task="v1-1", action="complete", evidence="验收样例"))
+        self.board.start_task(dict(**self.board.claim(claim), actor="qa"))
+
     def test_superseded_executor_cannot_close_a_task_or_claim_a_stale_attempt(self):
         data = dict(**self.target, actor="dev", task="v1-1", executor="isolated")
         with self.assertRaises(ValueError):
@@ -150,6 +273,7 @@ class CoordinationBoundaries(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.board.claim(data)
         second = self.board.claim(dict(data, previous=first))["attempt"]
+        self.reject_start(dict(data, attempt=first))
         done = dict(data, action="complete", evidence="已核对输出")
         for stale in ("", first):
             with self.assertRaises(ValueError):
@@ -159,6 +283,7 @@ class CoordinationBoundaries(unittest.TestCase):
         task = self.board.read()[0]["tasks"][0]
         self.assertTrue(task["done"])
         self.assertEqual([a["state"] for a in task["attempts"]], ["superseded", "accepted"])
+        self.assertNotIn("executionStartedAt", task["attempts"][-1])
         self.assertNotIn("attempts", json.loads(context(self.board.read(), self.board.read()[0]))["任务"][0])
 
     def test_drafts_are_immutable_and_cannot_escape_member_workspace(self):

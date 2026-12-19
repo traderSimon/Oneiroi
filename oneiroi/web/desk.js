@@ -36,7 +36,9 @@ window.OneiroiDesk = (() => {
       return a.detail || a.file?.verification || ''
     }
     if (a?.state === 'claimed') {
-      return a.startedAt ? '已收到执行端开工回执' : '已接单，等待执行端报告开工'
+      return drive().startReceipt(t, x)
+        ? '已收到开工回执，等待交付证据。无法据此判断进程是否在线。'
+        : '已接单，等待执行端报告开工'
     }
     if (a?.state === 'submitted') {
       return '已交回，等待 PM 核验'
@@ -66,10 +68,11 @@ window.OneiroiDesk = (() => {
     const a = last(x)
     const why = hint(t, x)
     const showHint = why && !['external', 'blocked', 'working'].includes(a?.state)
-    const signal = a?.executed || a?.startedAt
+    const reported = drive().startReceipt(t, x)
+    const signal = a?.executed || reported
     const events = [
       a?.claimedAt && `${a.claimedAt.slice(11, 19)} 接单`,
-      signal && `${signal.slice(11, 19)} ${a.startedAt ? '执行端开工' : '模型开始处理'}`,
+      signal && `${signal.slice(11, 19)} ${reported ? '执行端开工' : '模型开始处理'}`,
       a?.returned && `${a.returned.slice(11, 19)} 返回`,
       a?.operations && `${a.operations} 次命令`,
       a?.edits && `${a.edits} 次文件变更`

@@ -77,8 +77,41 @@ def message(t, author, body, to="all", kind="message"):
 
 
 def current(t):
-    if t["status"] == "decided":
+    if t["status"] == "decided" and t["decisions"]:
         return t["decisions"][-1]
+
+
+def same_version(t, row):
+    return type(row.get("version")) is int and row["version"] == t["version"]
+
+
+def active_task(project, t, data):
+    check(data.get("project", project) == project, "回执不属于当前项目")
+    decision = current(t)
+    check(decision and same_version(t, decision), "仅可操作当前生效决策的任务")
+    task = next((x for x in t["tasks"] if x["id"] == data.get("task")), None)
+    check(task and same_version(t, task), "任务不属于当前版本")
+    check(not task["done"], "任务已完成")
+    waiting = [t["tasks"][n - 1]["id"] for n in task.get("after", []) if not t["tasks"][n - 1]["done"]]
+    check(not waiting, "请等待前置任务交付 · " + "、".join(waiting))
+    return task
+
+
+def latest_attempt(task, data):
+    if task.get("attempts"):
+        last = task["attempts"][-1]
+        check(isinstance(last.get("id"), str) and last["id"] and last["id"] == data.get("attempt"),
+              "当前执行编号已变化，请先读取接手记录")
+        return last
+
+
+def check_claim(project, t, task, record, *, allow_legacy=False):
+    check(record.get("owner") == task["owner"] and same_version(t, record), "接手记录与当前负责人或版本不符")
+    if allow_legacy and {"project", "topic", "task", "claimedAt", "executionStartedAt"}.isdisjoint(record):
+        return
+    check(project is not None and record.get("project") == project and
+          record.get("topic") == t["id"] and record.get("task") == task["id"],
+          "接手记录缺少或不符合当前项目、议题或任务信息，请核对后重新接手")
 
 
 def can_publish(t):
@@ -104,7 +137,7 @@ def pause(topics, first, author, reason):
                 queue.append((dep, f"依赖的决策「{t['title']}」已暂停。{why}"[:6000]))
 
 
-def apply(topics, data):
+def apply(topics, data, *, project=None):
     check(isinstance(data, dict), "请求格式有误")
     op = required(data, "action", 32)
     actor = role(data.get("actor"), ("human",))
@@ -128,7 +161,7 @@ def apply(topics, data):
         message(t, actor, note, kind="event")
         return t
     t = find(topics, data.get("id"))
-    check(type(data.get("version")) is int and t["version"] == data["version"], "版本已更新，请重读方案后再操作")
+    check(same_version(t, data), "版本已更新，请重读方案后再操作")
     v = t["version"]
     if op == "walkthrough":
         from demo import walkthrough
@@ -144,15 +177,13 @@ def apply(topics, data):
         check(t["status"] != "paused", "已暂停")
         pause(topics, t, actor, required(data, "reason"))
     elif op == "complete":
-        check(current(t), "仅生效决策的任务可交付")
-        task = next((a for a in t["tasks"] if a["id"] == data.get("task")), None)
-        check(task and actor in (task["owner"], "human"), "须由任务负责人或用户提交交付物")
-        check(not task["done"], "任务已完成")
-        last = (task.get("attempts") or [None])[-1]
+        task = active_task(project, t, data)
+        check(actor in (task["owner"], "human"), "须由任务负责人或用户提交交付物")
+        last = latest_attempt(task, data)
         if last:
-            check(data.get("attempt") == last["id"], "当前执行编号已变化，请先读取接手记录")
             check(actor == "human" or last["state"] in ("claimed", "accepted"), "须先用 task_claim 接手本任务")
             if last["state"] == "claimed":
+                check_claim(project, t, task, last, allow_legacy=True)
                 last.update(state="accepted", returned=now(), detail="执行端已提交交付证据")
         else:
             check(not data.get("attempt"), "此回执不属于当前执行")
@@ -198,6 +229,7 @@ def apply(topics, data):
 class Board:
     def __init__(self, path: Path, demo=False):
         self.path = path
+        self.project = path.parent.name
         with self.transaction() as topics:
             if demo and not topics:
                 from demo import seed
@@ -208,7 +240,7 @@ class Board:
                               if t["job"].get("queued") else "上次运行中断，可继续推进。")
                     t.update(job=None, error=notice)
                     if t.get("progress"):
-                        t["progress"]["phase"] = "stopped"
+                        t["progress"].update(phase="stopped", active={})
 
     @contextmanager
     def transaction(self):
@@ -237,31 +269,49 @@ class Board:
         with self.transaction() as topics:
             if isinstance(data, dict) and data.get("action") in ("review", "complete"):
                 check(not find(topics, data.get("id"))["job"], "正在自动评审，请等待本轮结束")
-            return apply(topics, data)["id"]
+            return apply(topics, data, project=self.project)["id"]
+
+    def _member_task(self, topics, data):
+        t = find(topics, data.get("id"))
+        check(same_version(t, data), "请先读取当前议题版本")
+        check(not t["job"], "正在自动评审，请等待本轮结束")
+        task = active_task(self.project, t, data)
+        check(task["owner"] == data.get("actor"), "只可操作本人的任务")
+        return t, task
 
     def claim(self, data):
         with self.transaction() as topics:
-            t = find(topics, data.get("id"))
-            check(type(data.get("version")) is int and t["version"] == data["version"], "请先读取当前议题版本")
-            check(current(t) and not t["job"], "仅可接手决策已生效且空闲的任务")
-            task = next((x for x in t["tasks"] if x["id"] == data.get("task")), None)
-            check(task and task["owner"] == data["actor"] and not task["done"], "只可接手本人未完成的任务")
+            t, task = self._member_task(topics, data)
             attempts = task.setdefault("attempts", [])
             check(data.get("previous", "") == (attempts[-1]["id"] if attempts else ""),
                   "本任务已有新回执，请先核对最新执行编号")
             if attempts and attempts[-1]["state"] == "claimed":
                 attempts[-1].update(state="superseded", detail="已由新一次接手替代")
+            claimed = now()
             record = dict(id=uuid.uuid4().hex, state="claimed", owner=task["owner"], version=t["version"],
-                          started=now(), profile="外部执行端 · " + required(data, "executor", 100),
-                          detail="已确认接手，等待执行端提交证据")
+                          project=self.project, topic=t["id"], task=task["id"], claimedAt=claimed,
+                          started=claimed, profile="外部执行端 · " + required(data, "executor", 100),
+                          detail="已确认接手，尚未收到开工回执")
             attempts.append(record)
             message(t, task["owner"], f"确认接手「{task['title']}」 · {record['profile']}", kind="claim")
             return dict(id=t["id"], task=task["id"], attempt=record["id"], version=t["version"])
 
+    def start_task(self, data):
+        with self.transaction() as topics:
+            t, task = self._member_task(topics, data)
+            last = latest_attempt(task, data)
+            check(last and last.get("state") == "claimed", "须先用 task_claim 接手本任务")
+            check_claim(self.project, t, task, last)
+            if not last.get("executionStartedAt"):
+                message(t, task["owner"], f"执行端已回报开工「{task['title']}」 · {last['id']}", kind="task_start")
+                last.update(executionStartedAt=t["updated"], detail="执行端已回报开工，等待提交交付证据")
+            return dict(id=t["id"], task=task["id"], version=t["version"], attempt=last["id"],
+                        executionStartedAt=last["executionStartedAt"])
+
     def start(self, data):
         with self.transaction() as topics:
             t = find(topics, data.get("id"))
-            check(type(data.get("version")) is int and data.get("version") == t["version"], "请刷新后重试")
+            check(same_version(t, data), "请刷新后重试")
             check((t["status"] == "review" or data.get("job") == "team" or
                    data.get("job") == "drive" and t["status"] == "decided") and not t["job"], "请先结束当前会议或解除暂停")
             key = uuid.uuid4().hex

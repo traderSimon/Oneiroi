@@ -159,7 +159,7 @@ DISCUSSION = fields({"id": TOPIC_ID, "offset": OFFSET,
                     optional=("offset", "review_offset"))
 
 READS = {
-    "my_tasks": ("查看当前岗位的任务、议题版本、待评审事项和收到的讨论消息时间。可按议题 id 过滤。",
+    "my_tasks": ("查看当前岗位的任务、接手与开工回执、交付证据、议题版本、待评审事项和收到的讨论消息时间。可按议题 id 过滤。",
                  fields({"id": TOPIC_ID, "offset": OFFSET}, optional=("id", "offset"))),
     "knowledge_search": ("搜索团队议题和当前生效的结论。空关键词列目录。可选单列未核实草稿。草稿、示例和暂停内容不得作为执行依据。",
                          fields({"query": string("关键词或议题 id", 256, empty=True), "offset": OFFSET,
@@ -189,10 +189,14 @@ def conversation_tools(role, roster, policy):
         inputSchema=fields({**task, "attempt":string("文件所属执行编号，省略则读最近一份",32),
                             "offset":OFFSET}, optional=("attempt","offset")), annotations={"readOnlyHint":True})
     tools["task_claim"] = dict(name="task_claim", description="确认接手本岗位的任务，不执行代码。"
-        "已有记录时传 previous 为 my_tasks 中的 latest.id。仅凭返回的 attempt 提交 task_complete。",
+        "已有记录时传 previous 为 my_tasks 中的 latest.id。用返回的 attempt 回报 task_start 和 task_complete。",
         inputSchema=fields({**task, "executor":string("如实说明执行环境，勿含密钥",100),
                             "previous":string("上一执行编号",32)}, optional=("previous",)),
         annotations={"readOnlyHint":False, "idempotentHint":False})
+    tools["task_start"] = dict(name="task_start", description="执行端实际开工后回报本次接手。"
+        "同一有效执行编号重复回报保留首次 executionStartedAt。此操作不会启动进程。",
+        inputSchema=fields({**task, "attempt":string("本次 task_claim 返回的执行编号",32)}),
+        annotations={"readOnlyHint":False, "idempotentHint":True})
     if policy.get("autopilot"):
         tools["meeting_request"] = dict(
             name="meeting_request", description="按需召集本团队的相关同事。仅限 PM、评审人或任务负责人。"
@@ -359,11 +363,15 @@ def visible_messages(topic, role):
         yield msg
 
 
-def task_details(task):
-    info = pick(task, "id", "title", "owner", "version", "done")
+def task_details(task, siblings):
+    info = pick(task, "id", "title", "owner", "version", "done", "evidence", "at", "kind")
+    if task.get("after"):
+        info["dependencies"] = [pick(siblings[n-1], "owner", "id", "done") for n in task["after"]]
     attempts = task.get("attempts", [])
     if attempts:
-        info["latest"] = pick(attempts[-1], "id", "state", "started", "returned", "detail")
+        info["latest"] = pick(attempts[-1], "id", "state", "project", "topic", "task", "owner", "version",
+                              "profile", "started", "claimedAt", "executionStartedAt", "returned", "detail",
+                              "executed", "operations", "edits", "branch", "stage")
         file = next((a for a in reversed(attempts) if a.get("file")), None)
         if file:
             info["artifact"] = {"attempt":file["id"], **pick(file["file"],"summary","format","bytes","verification")}
@@ -373,7 +381,7 @@ def task_details(task):
 def my_tasks(topics, role, offset, roster):
     items = []
     for topic in topics:
-        tasks = [task_details(t) for t in topic["tasks"] if t["owner"] == role]
+        tasks = [task_details(t, topic["tasks"]) for t in topic["tasks"] if t["owner"] == role]
         involved = bool(tasks) or role in topic["reviewers"] or topic["owner"] == role
         latest = next((m for m in visible_messages(topic, role) if m.get("to") in (role, "all")
                        and m.get("author") != role and m.get("kind") != "event"
@@ -427,7 +435,7 @@ def discussion(topic, role, offset, review_offset):
     messages = [pick(m, "author", "to", "body", "at", "kind", "version") for m in visible_messages(topic, role)]
     return {**heading(topic), "goal": topic["goal"], "summary": topic["summary"],
             "reviewers": topic["reviewers"],
-            "tasks": [task_details(t) for t in topic["tasks"]],
+            "tasks": [task_details(t, topic["tasks"]) for t in topic["tasks"]],
             "reviews_hidden": hidden, "reviews": dict(reviews["items"]),
             "next_review_offset": reviews["next_offset"], "recent_messages": page(messages, offset, 8)}
 
@@ -447,7 +455,8 @@ def invoke(team, name, args):
     if not spec:
         raise TeamError("当前岗位没有这个工具。")
     validate(args, spec["inputSchema"])
-    if name in ("team_state", "team_adjust", "meeting_request", "inbox_read", "inbox_send", "task_claim", "artifact_read"):
+    if name in ("team_state", "team_adjust", "meeting_request", "inbox_read", "inbox_send",
+                "task_claim", "task_start", "artifact_read"):
         return team._request({"action":name, "actor":team.role, **args})
     if name == "code_search":
         return team._request({"action":"project_code_search", "actor":team.role, **args})

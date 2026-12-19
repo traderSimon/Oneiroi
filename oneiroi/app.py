@@ -148,12 +148,13 @@ class Handler(BaseHTTPRequestHandler):
             op = data.get("action")
             if self.member:
                 allowed = ["project_code_search", "message", "review", "complete", "draft", "pause",
-                           "inbox_send", "inbox_read", "meeting_request", "task_claim", "artifact_read"]
+                           "inbox_send", "inbox_read", "meeting_request", "task_claim", "task_start", "artifact_read"]
                 if self.member == "pm":
                     allowed.extend(["open", "revise", "publish", "team_state", "team_adjust"])
                 if op not in allowed or self.member != data.get("actor"):
                     return self.send({"error":"该操作不属于当前成员"}, 403)
-            if op in ("inbox_read", "inbox_send", "inbox_stop", "meeting_request", "drive", "idea", "task_claim", "artifact_read"):
+            if op in ("inbox_read", "inbox_send", "inbox_stop", "meeting_request", "drive", "idea",
+                      "task_claim", "task_start", "artifact_read"):
                 with registry.lock:
                     service = registry.service(pid)
                     p = registry.load(pid)
@@ -170,9 +171,9 @@ class Handler(BaseHTTPRequestHandler):
                     elif op == "inbox_stop":
                         service.inbox.stop(required(data, "id", 32))
                         result = {}
-                    elif op == "task_claim":
-                        check(self.member, "仅成员执行端可接手")
-                        result = service.board.claim(data)
+                    elif op in ("task_claim", "task_start"):
+                        check(self.member, "仅成员执行端可接手或回报开工")
+                        result = service.board.claim(data) if op == "task_claim" else service.board.start_task(data)
                     elif op == "meeting_request":
                         check(self.member, "仅接入本项目的成员可以发起")
                         result = dict(id=registry.begin(pid, data.get("id"), data.get("version"), actor,
