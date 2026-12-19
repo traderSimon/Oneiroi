@@ -73,6 +73,24 @@ class CoordinationBoundaries(unittest.TestCase):
         self.assertEqual(restored.service(other).inbox.items()["items"], box.items()["items"])
         self.assertEqual(restored.service(self.pid).inbox.items("dev")["items"], [])
 
+    def test_pm_can_see_team_work_without_receiving_other_members_direct_conversations(self):
+        self.publish()
+        box = self.room.inbox
+        box.post("human", "qa", "仅发给 QA")
+        box.post("dev", "qa", "同事的定向消息")
+        box.post("human", "pm", "只给 PM")
+        self.assertEqual([m["body"] for m in box.items(peer="qa")["items"]], ["仅发给 QA"])
+        with self.assertRaises(ValueError):
+            box.items("dev", peer="qa")
+        pm = box.briefing("pm", direct=True)
+        self.assertEqual([(x["owner"], x["id"]) for x in pm["团队任务"]], [("dev", "v1-1")])
+        self.assertNotIn("仅发给 QA", str(pm))
+        self.assertNotIn("同事的定向消息", str(pm))
+        qa = box.briefing("qa", direct=True)
+        self.assertFalse(qa["本人任务"])
+        self.assertNotIn("团队任务", qa)
+        self.assertNotIn("只给 PM", str(qa))
+
     def test_objections_survive_reassignment_without_leaking_votes_to_independent_review(self):
         self.board.act(dict(**self.target, actor="qa", action="review", verdict="change", reason="会覆盖旧版"))
         flow = self.flow()

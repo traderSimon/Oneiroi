@@ -24,6 +24,7 @@ from remote_git import Imports
 
 ROOT = Path(__file__).resolve().parent
 ASSETS = {"/guide": ("guide.html","text/html"), "/": ("index.html", "text/html"), "/style.css": ("style.css", "text/css"),
+          "/talk.js": ("talk.js","application/javascript"), "/talk.css": ("talk.css", "text/css"),
           "/desk.js": ("desk.js", "application/javascript"), "/desk.css": ("desk.css", "text/css"),
           "/branches.js": ("branches.js", "application/javascript"),
           "/drive.js": ("drive.js", "application/javascript"), "/drive.css": ("drive.css","text/css"),
@@ -120,8 +121,10 @@ class Handler(BaseHTTPRequestHandler):
                     if self.member:
                         check(self.member in ROLES, "该成员已离队")
                         return self.send(dict(topics=topics))
+                    peer = self.headers.get("X-Oneiroi-Peer")
+                    thread = dict(peer=peer, **service.inbox.items(peer=peer, limit=40)) if peer in ROLES else None
                     return self.send(dict(topics=topics, roles=dict(ROLES), modes=agents.available(),
-                            catalog=profiles.catalog(), mail=service.inbox.items(), schedule=service.schedule(),
+                            catalog=profiles.catalog(), mail=service.inbox.items(), thread=thread, schedule=service.schedule(),
                             project=project, intakes=intakes, home=str(registry.home), projects=registry.listing(), directory=str(registry.root/pid),
                             python=sys.executable, adapter=str(ROOT / "team_mcp.py")))
             except ValueError as exc:
@@ -160,7 +163,8 @@ class Handler(BaseHTTPRequestHandler):
                         topic = find(service.board.read(), data.get("id"))
                         result = deliverables.read(topic, data, operator=not self.member)
                     elif op == "inbox_read":
-                        result = service.inbox.items(actor, data.get("before", 0), 12 if self.member else 60)
+                        result = service.inbox.items(actor, data.get("before", 0), 12 if self.member else 60,
+                                                     peer=data.get("peer", ""))
                     elif op == "inbox_send":
                         result = dict(id=service.inbox.send(data))
                     elif op == "inbox_stop":
@@ -209,6 +213,11 @@ class Handler(BaseHTTPRequestHandler):
                 check(data.get("actor") == "human", "只有负责人可以设置权限和锁定配置")
                 project = registry.revise_settings(pid, data)
                 return self.send(dict(ok=True, version=project["teamVersion"]))
+            if op in ("member_context", "member_briefing"):
+                check(not self.member and data.get("actor") == "human", "仅项目负责人可查看或设置成员记忆")
+                if op == "member_context":
+                    return self.send(registry.member_context(pid, data))
+                return self.send(registry.member_briefing(pid, data))
             if op in ("team_state", "team_adjust"):
                 check(self.member == "pm", "仅本团队 PM 的身份可以调配")
                 if op == "team_state":

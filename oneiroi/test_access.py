@@ -121,6 +121,33 @@ class Guardrails(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "已离队"):
             self.registry.update(a, self.people)
 
+    def test_member_notes_are_scoped_versioned_and_never_implicit_from_disk(self):
+        self.service()
+        a = self.make("甲")["id"]
+        b = self.make("乙")["id"]
+        folder = self.registry.root / a / "people/dev"
+        note = folder / "context.md"
+        token = (folder / "mcp.token").read_text()
+        note.write_text("local only")
+        spec = dict(member="dev", version=0, teamVersion=1, body="成员甲的约定")
+        for action in ["member_context", "member_briefing"]:
+            self.assertEqual(self.request(a, "dev", token, dict(spec, actor="dev", action=action))[0], 403)
+        self.assertEqual(self.registry.member_context(a, spec)["text"], "local only")
+        self.registry.member_briefing(a, spec)
+        with self.assertRaises(ValueError):
+            self.registry.member_briefing(a, dict(spec, body="stale"))
+        self.assertNotIn("local only", str(self.registry.load(a)))
+        self.assertNotIn("成员甲的约定", str(self.registry.staff_state(a)))
+        self.assertNotIn("成员甲的约定", str(self.registry.load(b)))
+        self.assertNotIn("成员甲的约定", str(self.request(a, "dev", token)))
+        if os.name != "nt":
+            note.unlink()
+            note.symlink_to(folder / "mcp.token")
+            with self.assertRaises(ValueError):
+                self.registry.member_context(a, spec)
+        self.registry.member_briefing(a, dict(spec, version=1, body=""))
+        self.assertNotIn("成员甲的约定", str(self.registry.load(a)))
+
     def test_mcp_search_only_observes_authorized_team_roots_and_stops_on_revocation(self):
         self.service()
         paths = [

@@ -78,6 +78,7 @@ async function api(payload, signal) {
     signal,
     headers: {
       'X-Oneiroi-Project': projectId,
+      ...(!payload && view === 'talk' ? { 'X-Oneiroi-Peer': window.OneiroiTalk.peer() } : {}),
       Authorization: `Bearer ${token}`,
       'Content-Type': 'application/json'
     },
@@ -110,7 +111,7 @@ async function refresh(force = false) {
     }
     window.OneiroiDrive.connected()
     const raw = JSON.stringify(next)
-    if (!force && (raw === snapshot || $('#dialog').open)) {
+    if (!force && (raw === snapshot || $('#dialog').open || window.OneiroiTalk.editing())) {
       return
     }
     const previous = currentVersion()
@@ -184,6 +185,7 @@ function currentVersion() {
   return db && current()?.version
 }
 function render() {
+  const selection = window.OneiroiTalk.position()
   const t = current(),
     room = view === 'room' && t
   window.OneiroiStaff.renderSidebar()
@@ -212,6 +214,9 @@ function render() {
   $('#bar').innerHTML =
     `<div class="row">${btn('menu', '<span aria-label="菜单"></span>', 'mobile', '', 'menu')}${btn('staff-pane', '<span class="sr">展开侧栏</span>', 'unfold', '', 'pane')}<span class="muted desktop">${esc(db.project.title.slice(0, 24))} <span class="slash">/</span></span><strong>${pages[view]}</strong></div><div class="row">${actions}</div>`
   $('#page').innerHTML = room ? meeting(t) : directory()
+  if (view === 'talk') {
+    window.OneiroiTalk.restore(selection)
+  }
 }
 function meeting(t) {
   const v = t.version,
@@ -239,7 +244,7 @@ function meeting(t) {
         ? `<div class="callout ${d ? 'green' : ''}"><h3>${icon(d ? 'done' : 'pm')}${d ? '当前决策' : unassigned ? '项目目标' : 'PM 提案'}</h3><p>${esc(d?.conclusion || t.summary)}</p></div>
     <div class="stream">${history.map(entry).join('') || '<p class="intro">暂无回复。成员的评审、分歧和交付记录会出现在这里。</p>'}</div>
     <form class="composer" id="compose"><textarea id="body" maxlength="6000" required placeholder="补充背景、报告影响，或向成员提问…" aria-label="讨论内容"></textarea>
-    <div class="spread"><div class="row"><select id="target" aria-label="收件人"><option value="all">@ 全体成员</option>${roleOptions('')}</select><small>仅留言。需要答复请用「团队消息」</small></div><button class="primary">${icon('send')}发送</button></div></form>`
+    <div class="spread"><div class="row"><select id="target" aria-label="收件人"><option value="all">@ 全体成员</option>${roleOptions('')}</select><small>仅在议题中留言</small></div><div class="row">${db.project.autonomy.talk && db.modes.codex ? btn('talk-room', '转到对话提问', 'outline') : ''}<button class="primary">${icon('send')}留言</button></div></div></form>`
         : tab === 'tasks'
           ? taskCards(t)
           : versions(t)
@@ -372,6 +377,9 @@ function followup() {
   )
 }
 function directory() {
+  if (view === 'talk') {
+    return window.OneiroiTalk.page()
+  }
   if (view === 'inbox') {
     return window.OneiroiDrive.messages()
   }
@@ -539,6 +547,9 @@ async function handle(a, id, el) {
     ].includes(a)
   ) {
     return projectAction(a, id, el)
+  }
+  if (a.startsWith('talk-')) {
+    return window.OneiroiTalk.handle(a, id)
   }
   if (a.startsWith('desk-')) {
     return window.OneiroiDesk.handle(a, id, el)
@@ -886,7 +897,7 @@ function organization(overview) {
     })
     .join('')
   return `<div class="overview">
-    <div class="tags">${p.sample ? tag('sample', '演示项目') : ''}<span class="ref">${esc(p.id)}</span></div>
+    ${p.sample ? tag('sample', '演示项目') : overview ? '' : `<span class="ref">${esc(p.id)}</span>`}
     <h1>${overview ? esc(p.title) : '团队成员'}</h1>
     ${p.title === p.brief ? '' : window.OneiroiDrive.intro(p.brief)}
     ${window.OneiroiRepos.displayRepos(p)}
@@ -1017,7 +1028,7 @@ function projectAction(action, id, el) {
       }
       <label>当前事项</label>
       ${[...new Set([...jobs.reviews, ...jobs.objections, ...jobs.oversight, ...jobs.tasks.map((x) => x.topic)])].map((t) => btn('topic', `${esc(t.title)} ↗`, 'text', t.id)).join('') || '<p>暂无待办。</p>'}
-      ${btn('drive-write', '发团队消息', 'outline', id, 'inbox')}
+      <div class="row memo-actions">${btn('talk-open', '直接对话', 'outline', id, 'room')}${btn('talk-memory', '上下文与记忆', 'outline', id, 'book')}</div>
       <label>议题里发给我的消息</label>${mail.map((x) => entry(x)).join('') || '<p>暂无定向消息。</p>'}
       <label>身份与交付目录</label><pre>${esc(db.directory)}/people/${esc(m.id)}/
 identity.json · context.md · workspace/</pre>

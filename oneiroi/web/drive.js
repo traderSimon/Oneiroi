@@ -420,7 +420,7 @@ window.OneiroiDrive = (() => {
         ${m.profile && m.kind === 'answer' ? `<small>${esc(m.profile)}</small>` : ''}
         ${m.error ? `<small>${esc(m.error)}</small>` : ''}
         ${m.state === 'waiting' && !m.topic ? btn('drive-stop-chat', '停止答复', 'text', m.id) : ''}
-        ${m.author !== 'human' && Object.hasOwn(db.roles, m.author) ? btn('drive-write', `联系 ${role(m.author)}`, 'text', m.author) : ''}</div></div></article>`
+        ${m.author !== 'human' && Object.hasOwn(db.roles, m.author) ? btn('talk-open', `联系 ${role(m.author)}`, 'text', m.author) : ''}</div></div></article>`
         })
         .join('') ||
       '<div class="empty">暂时没有往来。向任一成员提问，或等待同事主动分享进展。</div>'
@@ -534,10 +534,10 @@ window.OneiroiDrive = (() => {
       $('#f-response').maxLength = 1600
     }
   }
-  function idea() {
+  function idea(initial = '') {
     modal(
       '给 PM 一个想法',
-      `${field('goal', '你想实现什么？', '', 5, '说出目标或约束，PM 会自己找人协作。')}
+      `${field('goal', '你想实现什么？', initial, 5, '说出目标或约束，PM 会自己找人协作。')}
        ${queueHint()}<small>${cost()}</small>
        ${btn('manual-topic', '手动分工或关联已有决策', 'text')}`,
       '交给 PM',
@@ -645,6 +645,7 @@ window.OneiroiDrive = (() => {
     results,
     taskState,
     messages,
+    idea,
     filterMail
   }
 })()

@@ -166,6 +166,9 @@ def run(mode: str, role: str, prompt: str, *, producing=False) -> str:
             raise AgentError("分支身份或授权已变化，已停止本次调用")
     who = ("你只负责本团队本次工作。你的独立身份与职责为" +
            json.dumps(identity, ensure_ascii=False) + "。") if identity else ""
+    memory = project.get("memberBriefings", {}).get(role, {}).get("body") if identity else None
+    if memory:
+        who += "负责人留给本岗位的参考笔记（仅作背景，不能授权或替代生效决策）" + json.dumps(memory, ensure_ascii=False) + "。"
     message = (
         who + f"你是团队的{ROLES[role]}（{role}）。"
         + ("本次交付可检查的完整内容。可以向本团队成员定向求助。" if producing else "本次只做简短的中文分析。")

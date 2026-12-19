@@ -215,7 +215,7 @@ window.OneiroiDesk = (() => {
 
   function handle(action, id) {
     if (action === 'desk-chat') {
-      return window.OneiroiDrive.handle('drive-write', id)
+      return window.OneiroiTalk.open(id)
     }
     if (action === 'desk-task') {
       const [tid, taskId] = id.split('/')

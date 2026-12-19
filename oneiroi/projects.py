@@ -1,8 +1,10 @@
 """Project boundaries, durable identities and team-scoped authorizations."""
 import json
+import os
 from pathlib import Path
 import re
 import secrets
+import stat
 import subprocess
 import tempfile
 from threading import RLock
@@ -241,6 +243,40 @@ class Projects:
             p = json.loads(path.read_text(encoding="utf-8"))
             seen.append({k:p[k] for k in ("id","title","created","sample")})
         return sorted(seen,key=lambda p:p["created"],reverse=True)
+
+    def member_context(self, pid, data):
+        with self.lock:
+            p = self.load(pid)
+            member = required(data, "member", 31)
+            check(valid_id(member) and member in p["profiles"], "请指定本团队在岗成员")
+            path = self.root / pid / "people" / member / "context.md"
+            expected = self.root.resolve() / pid / "people" / member / "context.md"
+            try:
+                check(path.is_file() and path.resolve() == expected, "成员笔记路径无效")
+                flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+                with os.fdopen(os.open(path, flags), "rb") as src:
+                    info = os.fstat(src.fileno())
+                    check(stat.S_ISREG(info.st_mode) and info.st_nlink == 1, "请使用普通笔记文件")
+                    content = src.read(16385)
+            except OSError:
+                raise ValueError("无法读取本机个人笔记，请检查文件位置和权限") from None
+            return dict(text=content[:16384].decode("utf-8", "replace"), truncated=len(content)>16384)
+
+    def member_briefing(self, pid, data):
+        with self.lock:
+            p = self.load(pid)
+            member = required(data, "member", 31)
+            check(valid_id(member) and member in p["profiles"], "该成员不在本项目")
+            check(data.get("teamVersion") == p["teamVersion"], "团队设置已更新，请重新打开成员资料")
+            notes = p.setdefault("memberBriefings", {})
+            version = notes.get(member, {}).get("version", 0)
+            check(type(data.get("version")) is int and data["version"] == version,
+                  "笔记已更新，请复制本次内容并重新打开")
+            body = data.get("body")
+            check(isinstance(body, str) and len(body) <= 2400 and "\x00" not in body, "笔记最多 2400 字")
+            notes[member] = dict(body=body.strip(), version=version+1, updated=now())
+            save_json(self.root / pid / "project.json", p)
+            return dict(ok=True, version=version+1)
 
     def service(self,pid):
         with self.lock:

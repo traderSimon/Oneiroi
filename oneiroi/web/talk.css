@@ -1,0 +1,232 @@
+/* A focused, project-scoped conversation. */
+.talk-page {
+  display: flex;
+  flex-direction: column;
+  margin: 0 auto;
+  max-width: 860px;
+  height: calc(100vh - 56px);
+  height: calc(100dvh - 56px);
+  min-height: 430px;
+  padding: 0 28px;
+}
+.talk-heading {
+  gap: 12px;
+  padding: 14px 0;
+  border-bottom: 1px solid var(--line);
+}
+.talk-heading .row,
+.talk-person {
+  min-width: 0;
+}
+.talk-heading .outline {
+  flex-shrink: 0;
+}
+.talk-person select {
+  padding: 0;
+  font-size: 15px;
+  font-weight: 560;
+  width: auto;
+  max-width: 100%;
+  border: none;
+  background: transparent;
+  cursor: pointer;
+  text-overflow: ellipsis;
+  min-height: 26px;
+}
+.talk-person small {
+  display: block;
+  margin-top: 1px;
+}
+#conversation {
+  flex: 1;
+  min-height: 96px;
+  overflow: auto;
+  padding: 18px 4px;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+}
+#conversation:focus-visible {
+  outline: 1px solid var(--line);
+}
+.talk-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  margin: auto;
+  max-width: 550px;
+  text-align: center;
+  min-height: 90%;
+  padding: 20px 0;
+}
+.talk-empty h1 {
+  font-size: 25px;
+  font-weight: 550;
+  margin: 0;
+}
+.talk-empty p {
+  font-size: 14px;
+  line-height: 1.75;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+  margin: 12px 0 25px;
+}
+.talk-prompts {
+  display: flex;
+  gap: 8px;
+  justify-content: center;
+  flex-wrap: wrap;
+}
+.talk-prompts button {
+  font-size: 13px;
+  font-weight: 450;
+  border-radius: 12px;
+  white-space: normal;
+}
+.talk-message {
+  display: flex;
+  padding: 12px 0;
+}
+.talk-message.mine {
+  justify-content: flex-end;
+}
+.talk-message p {
+  font-size: 15px;
+  line-height: 1.75;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  margin: 0;
+}
+.talk-bubble {
+  min-width: 0;
+  max-width: 94%;
+  padding: 0 6px;
+}
+.mine .talk-bubble {
+  max-width: 86%;
+}
+.mine .talk-bubble p {
+  padding: 11px 17px;
+  border-radius: 16px;
+  background: var(--pale);
+}
+.talk-bubble footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  margin-top: 6px;
+  min-height: 18px;
+  gap: 4px 12px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.mine footer {
+  justify-content: flex-end;
+}
+.talk-bubble button.text {
+  font-size: 12px;
+  padding: 2px 4px;
+}
+.talk-input {
+  padding: 14px;
+  border: 1px solid var(--line);
+  border-radius: 18px;
+  box-shadow: 0 3px 10px #00000008;
+}
+.talk-input:focus-within {
+  border-color: #b7b7af;
+}
+.talk-input textarea,
+.talk-input textarea:focus {
+  width: 100%;
+  outline: 0;
+  box-shadow: none;
+  border: 0;
+  font-size: 15px;
+  min-height: 65px;
+  max-height: 30vh;
+  resize: vertical;
+  padding: 3px 3px 0;
+  line-height: 1.6;
+}
+.talk-input .spread,
+.talk-input .row,
+.memo-actions {
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.talk-input .row {
+  margin-left: auto;
+}
+.talk-help {
+  text-align: center;
+  margin: 10px 0 15px;
+  line-height: 1.55;
+}
+.memo-actions {
+  margin-top: 12px;
+}
+.memo-section {
+  margin: 16px 0;
+  border-top: 1px solid var(--line);
+  padding-top: 14px;
+}
+.memo-section summary {
+  font-weight: 550;
+  cursor: pointer;
+  color: var(--ink);
+  font-size: 14px;
+}
+.memo-section[open] summary {
+  margin-bottom: 10px;
+}
+.memo-section p,
+.memo-section pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+button.memo-task {
+  display: block;
+  width: 100%;
+  text-align: left;
+  white-space: normal;
+  font-size: 13px;
+  line-height: 1.5;
+  font-weight: 450;
+  overflow-wrap: anywhere;
+}
+.memo-task small {
+  display: block;
+  white-space: normal;
+  margin-top: 3px;
+  color: var(--muted);
+}
+@media (max-width: 720px) {
+  .talk-page {
+    padding: 0 14px;
+  }
+  .talk-input {
+    padding: 9px 10px;
+  }
+  .talk-heading .outline {
+    font-size: 12px;
+    padding: 6px;
+  }
+  .talk-heading .outline svg {
+    display: none;
+  }
+  .talk-person select {
+    font-size: 14px;
+  }
+  .talk-person small {
+    font-size: 11px;
+  }
+  .talk-input .row button {
+    padding: 7px;
+    font-size: 12px;
+  }
+  .talk-input .spread small,
+  .talk-help {
+    font-size: 11px;
+  }
+}
