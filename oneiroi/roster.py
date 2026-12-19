@@ -7,8 +7,20 @@ from pathlib import Path
 import re
 
 HOME = Path(os.environ.get("ONEIROI_HOME", "~/.local/share/oneiroi")).expanduser()
-DEFAULTS = {"pm": "产品负责人", "arch": "架构师", "dev": "开发工程师", "qa": "测试工程师"}
+DEFAULTS = {"pm": "PM 兼技术负责人", "arch": "架构师", "dev": "开发工程师", "qa": "测试工程师"}
 ACTIVE = ContextVar("oneiroi_project", default=None)
+
+
+def identity(author):
+    project = ACTIVE.get()
+    if not project:
+        return {}
+    member = next((m for m in project["members"] if m["id"] == author), None)
+    if not member and author != "human":
+        return {}
+    number = project.get("id", "") + "/" + author
+    return dict(id=author, agentId=member.get("agentId", number) if member else number,
+                role=member["role"] if member else "项目所有者", version=project.get("teamVersion", 1))
 
 
 def valid_id(key):

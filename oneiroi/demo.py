@@ -54,3 +54,54 @@ def walkthrough(topics, t):
                         revisit="支持分批发货前复核唯一键的粒度。")
     t["drafts"].append(dict(author="pm", source="示例会议 v2", version=2, body=t["summary"], at=now()))
     message(t, "pm", "示例复核完成。三个领域均已同意，待发布后执行。", kind="minutes")
+
+
+BACKTEST = """交付一个离线、可重放的双仓库量化回测样例，仅用 Python 标准库和合成数据，无账户、无联网、无下单。请自主定技术方案并组织实现与验收。
+r1 的 engine.run(bars, fee_bps=10) 以 1000 初始权益逐日计算。bars 为字典列表。day 为严格递增的正整数，close 为正有限数。第一日空仓。若今日收盘严格高于昨日收盘，则今日收盘后全仓持有，反之空仓。当天只能用昨日仓位获得当日收益，换仓按当日涨跌后权益扣单边费率 fee_bps/10000，不强制平仓。输出列表，每项固定 day、equity、position（换仓后 0/1）和 fee，金额保留计算精度。
+r2 的 report.summarize(points) 消费上述列表，返回 total_return（末值/首值-1）和 max_drawdown（峰谷跌幅正值），不依赖 r1 源码。两端对空输入、乱序或重复日、非正或非有限价格或权益抛 ValueError。各仓自有测试可独立运行，联合验收需真实接通两端，验证交易费用、没有未来数据、最大回撤和重复运行一致。fixtures/prices.json 已有合成样例。
+可并行做两个独立实现，再做依赖两者的联合复测。只交本地分支与可重复运行的命令、结果，不要提交主分支。只使用必要的成员，开发完成后请用独立的联合测试核对两仓实际提交。"""
+
+
+def backtest(home):
+    """Create fresh local fixtures only. No grant, team, model call or remote is created here."""
+    import json
+    from pathlib import Path
+    import shutil
+    import tempfile
+    from branches import git
+
+    folder = None
+    repositories = []
+    try:
+        samples = Path(home).resolve() / "samples"
+        samples.mkdir(exist_ok=True, mode=0o700)
+        check(samples.is_dir() and samples.resolve() == samples, "样例目录已变化")
+        folder = Path(tempfile.mkdtemp(prefix="backtest-", dir=samples))
+        prices = [dict(day=i, close=n) for i, n in enumerate([10, 12, 9, 11, 11, 14, 8, 11], 1)]
+        for name, module, signature, description in (
+            ("market-engine", "engine", "run(bars, fee_bps=10)", "输出逐日权益序列"),
+            ("risk-report", "report", "summarize(points)", "基于权益序列计算收益和最大回撤"),
+        ):
+            path = folder / name
+            path.mkdir()
+            git(path, "init", "-q", "--template=")
+            git(path, "symbolic-ref", "HEAD", "refs/heads/main")
+            (path / "README.md").write_text(
+                f"# {name}\n\n{description}。仅用合成数据和 Python 3.10+ 标准库。\n"
+                "在仓库根目录执行 `python3 -m unittest discover -v`。\n", encoding="utf-8")
+            (path / (module + ".py")).write_text(f"def {signature}:\n    raise NotImplementedError\n",
+                                                encoding="utf-8")
+            (path / ".gitignore").write_text("__pycache__/\n*.pyc\n", encoding="utf-8")
+            (path / "tests").mkdir()
+            (path / "tests" / "__init__.py").touch()
+            (path / "fixtures").mkdir()
+            (path / "fixtures" / "prices.json").write_text(json.dumps(prices) + "\n", encoding="utf-8")
+            git(path, "add", "--", "README.md", module + ".py", "tests/__init__.py",
+                "fixtures/prices.json", ".gitignore")
+            git(path, "commit", "-qm", "Oneiroi · offline backtest starter")
+            repositories.append(str(path))
+    except (OSError, ValueError) as exc:
+        if folder is not None:
+            shutil.rmtree(folder, ignore_errors=True)
+        raise ValueError("未能准备本地样例，请检查 Git 和数据目录写入权限") from exc
+    return dict(title="潮汐 · 双仓回测", brief=BACKTEST, repos=repositories)

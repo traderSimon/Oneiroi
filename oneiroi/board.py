@@ -8,7 +8,7 @@ import sqlite3
 import uuid
 from contextlib import closing, contextmanager
 
-from roster import ROLES
+from roster import ACTIVE, ROLES
 
 
 def now():
@@ -41,6 +41,8 @@ def role(name, extras=()):
 
 def task_mode(task, position):
     values = {}
+    if "requirements" in task:
+        values["requirements"] = required(task, "requirements", 4000)
     if "kind" in task:
         check(task["kind"] in ("code", "test", "report"), "任务类型须为 code、test 或 report")
         values["kind"] = task["kind"]
@@ -74,6 +76,10 @@ def message(t, author, body, to="all", kind="message"):
     t["updated"] = now()
     t["messages"].append(dict(author=author, to=to, body=body, at=t["updated"],
                               version=t["version"], kind=kind))
+    project = ACTIVE.get()
+    if project and (author in ROLES or author == "human"):
+        from roster import identity
+        t["messages"][-1]["sender"] = identity(author)
 
 
 def current(t):
@@ -132,7 +138,11 @@ def verification_record(project, topic, task, attempt, report):
 
 def can_publish(t):
     verdicts = [t["reviews"].get(r, {}).get("verdict") for r in t["reviewers"]]
-    return (t["status"] == "review" and not t.get("progress", {}).get("question") and "agree" in verdicts and
+    routing = t.get("routing") or {}
+    if routing.get("risk") == "architecture" and t["reviews"].get("arch", {}).get("verdict") != "agree":
+        return False
+    direct = routing.get("risk") == "local" and routing.get("version") == t["version"] and not t["reviewers"]
+    return (t["status"] == "review" and not t.get("progress", {}).get("question") and (direct or "agree" in verdicts) and
             all(v in ("agree", "unaffected") for v in verdicts))
 
 
@@ -153,6 +163,16 @@ def pause(topics, first, author, reason):
                 queue.append((dep, f"依赖的决策「{t['title']}」已暂停。{why}"[:6000]))
 
 
+def continuation(topics, source):
+    check(isinstance(source, dict), "请从已交付任务选择迭代起点")
+    parent = find(topics, required(source, "id", 32))
+    check(same_version(parent, source) and current(parent) and same_version(parent, current(parent))
+          and not parent.get("sample") and not parent["job"] and parent["tasks"]
+          and all(task["done"] for task in parent["tasks"]),
+          "原任务的版本、决策或交付已变化，请重新核对")
+    return parent
+
+
 def apply(topics, data, *, project=None):
     check(isinstance(data, dict), "请求格式有误")
     op = required(data, "action", 32)
@@ -171,6 +191,12 @@ def apply(topics, data, *, project=None):
                  goal=goal, owner="pm", decisions=[], messages=[], drafts=[], archive=[],
                  job=None, error="", depends=list(dict.fromkeys(deps)), pauseReason="",
                  **plan)
+        if data.get("continueFrom") is not None:
+            check(op == "idea" and actor == "human", "迭代由所有者从已验收工作发起")
+            parent = continuation(topics, data["continueFrom"])
+            t["continueFrom"] = dict(id=parent["id"], version=parent["version"])
+            if parent["id"] not in t["depends"]:
+                t["depends"].append(parent["id"])
         topics.insert(0, t)
         note = ("已保存目标，等待 PM 分工" if op == "idea" else
                 "创建了议题，邀请 " + "、".join(ROLES[x] for x in t["reviewers"]) + " 参与评审")
@@ -221,13 +247,22 @@ def apply(topics, data, *, project=None):
         t["archive"].append({k: t[k] for k in ("summary", "reviewers", "tasks", "version", "reviews", "minutes", "pauseReason")})
         t.update(**new, error="", pauseReason="")
         t.pop("progress", None)
+        t.pop("routing", None)
         message(t, actor, f"已发起 v{v+1} 复核。旧版评审和任务证据保留在历史中。", kind="event")
-    elif op == "review":
-        check(t["status"] == "review" and actor in t["reviewers"], "仅受邀成员可评审当前提案")
+    elif op in ("review", "record_review"):
+        seat = actor
+        if op == "record_review":
+            check(actor == "human" and not t.get("routing"), "PM 自主推进的方案须由受邀成员自行评审")
+            seat = role(data.get("reviewer"))
+            check(seat not in t["reviews"] or t["reviews"][seat].get("recordedBy") == "human",
+                  "不能代写或覆盖员工已经提交的意见")
+        check(t["status"] == "review" and seat in t["reviewers"], "仅受邀成员可评审当前提案")
         vote = data.get("verdict")
         check(vote in ("agree", "change", "unaffected"), "无效评审结论")
         reason = required(data, "reason")
-        t["reviews"][actor] = dict(verdict=vote, reason=reason, at=now(), version=v)
+        if actor == "human":
+            reason = f"所有者代录 · {seat}\n{reason}"
+        t["reviews"][seat] = dict(verdict=vote, reason=reason, at=now(), version=v, recordedBy=actor)
         t["minutes"] = None
         message(t, actor, reason, kind=vote)
     elif op == "publish":
@@ -237,7 +272,7 @@ def apply(topics, data, *, project=None):
         for key in t["depends"]:
             check(current(find(topics, key)), "上游决策待复核")
         d = {k: required(data, k) for k in ("conclusion", "impact", "revisit")}
-        t["decisions"].append(dict(**d, author=actor, version=v, at=now(),
+        t["decisions"].append(dict(**d, author=actor, version=v, at=now(), route=t.get("routing", {}).get("risk", "review"),
                                    sources={key:find(topics,key)["version"] for key in t["depends"]}))
         t["status"] = "decided"
         message(t, actor, "决策生效，已写入团队知识库。\n影响范围 · " + d["impact"], kind="publish")
@@ -247,13 +282,16 @@ def apply(topics, data, *, project=None):
 
 
 class Board:
-    def __init__(self, path: Path, demo=False):
+    def __init__(self, path: Path, demo=False, *, recover=False):
         self.path = path
         self.project = path.parent.name
         with self.transaction() as topics:
             if demo and not topics:
                 from demo import seed
                 seed(topics)
+            # Opening a second handle for inspection must never interrupt a live job.
+            if not recover:
+                return
             for t in topics:
                 if t["job"]:
                     notice = ("上次排队时应用退出，未启动模型。可继续推进。"
@@ -272,7 +310,7 @@ class Board:
             yield topics
             db.execute("INSERT OR REPLACE INTO board VALUES (1, ?)", (json.dumps(topics, ensure_ascii=False),))
 
-    def read(self, *, metadata_only=False):
+    def read(self, *, metadata_only=False, preview_reports=False):
         with closing(sqlite3.connect(self.path, timeout=10)) as db:
             topics = json.loads(db.execute("SELECT content FROM board WHERE k=1").fetchone()[0])
         for t in topics:
@@ -282,12 +320,21 @@ class Board:
                     for task in version["tasks"]:
                         for item in task.get("attempts", []):
                             if item.get("file"):
-                                item["file"].pop("content", None)
+                                text = item["file"].pop("content", "")
+                                if (preview_reports and version is t and task.get("kind") == "report"
+                                        and task["done"] and item is task["attempts"][-1]
+                                        and item["state"] == "accepted" and current(t)
+                                        and item["file"].get("format") in ("md", "txt")
+                                        and 0 < len(text) <= 720):
+                                    git = item.get("git") or {}
+                                    if git and not git.get("commits") and not git.get("checks"):
+                                        text = text.removesuffix("\n\n## 本机 Git 回执\n\n已保存说明")
+                                    item["file"]["preview"] = text
         return topics
 
     def act(self, data):
         with self.transaction() as topics:
-            if isinstance(data, dict) and data.get("action") in ("review", "complete"):
+            if isinstance(data, dict) and data.get("action") in ("review", "record_review", "complete"):
                 check(not find(topics, data.get("id"))["job"], "正在自动评审，请等待本轮结束")
             return apply(topics, data, project=self.project)["id"]
 

@@ -1,29 +1,54 @@
 """Local, single-operator workbench and HTTP endpoint for same-machine MCP tools."""
 import argparse
+import errno
 import hmac
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
+import re
 from pathlib import Path
 import secrets
 import signal
+import sqlite3
 import sys
 import webbrowser
 from urllib.request import urlopen
 
 import agents
 import branches
+import branch_cli
 import profiles
 import code_search
 import deliverables
+import knowledge
+import retrospective
 from board import required, check, find, active_task, latest_attempt, verification_record, same_version
-from projects import Projects, inspect_repo, inspect_repositories, paths_for, validate
+from projects import Projects, inspect_repo, inspect_repositories, paths_for, organize
 from roster import HOME, ROLES
 from staffing import Staffing
 from remote_git import Imports
 
+
+def annotate_tests(topic):
+    """Use the same evidence rules for legacy receipts in the UI and for PM verification."""
+    for version in [topic, *topic["archive"]]:
+        for task in version["tasks"]:
+            for attempt in task.get("attempts", []):
+                for row in (attempt.get("git") or {}).get("checks", []):
+                    row["testRun"] = branch_cli.functional_test(row)
+
+
+def idea_title(goal, title=None):
+    if isinstance(title, str) and title.strip():
+        return title.strip()[:100]
+    first = re.split(r"[。！？!?]|(?<=\.)\s", goal.strip().splitlines()[0], maxsplit=1)[0].strip()
+    line = first or goal.strip().splitlines()[0]
+    return line if len(line) <= 42 else line[:41].rstrip() + "…"
+
+
 ROOT = Path(__file__).resolve().parent
 ASSETS = {"/guide": ("guide.html","text/html"), "/": ("index.html", "text/html"), "/style.css": ("style.css", "text/css"),
+          "/library.js": ("library.js", "application/javascript"), "/library.css": ("library.css", "text/css"),
           "/talk.js": ("talk.js","application/javascript"), "/talk.css": ("talk.css", "text/css"),
           "/desk.js": ("desk.js", "application/javascript"), "/desk.css": ("desk.css", "text/css"),
           "/branches.js": ("branches.js", "application/javascript"),
@@ -57,7 +82,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", mime + "; charset=utf-8")
         self.send_header("Content-Length", str(len(content)))
         self.send_header("Cache-Control", "no-store")
-        self.send_header("X-Oneiroi-Version", "0.6.0")
+        self.send_header("X-Oneiroi-Version", "0.7.0")
         self.send_header("X-Content-Type-Options", "nosniff")
         embedded = self.path == "/native"
         self.send_header("Cross-Origin-Resource-Policy", "cross-origin" if embedded else "same-origin")
@@ -67,7 +92,10 @@ class Handler(BaseHTTPRequestHandler):
         else:
             self.send_header("Content-Security-Policy", f"default-src 'self'; style-src 'self'; object-src 'none'; frame-ancestors {parents}; base-uri 'none'; form-action 'self'")
         self.end_headers()
-        self.wfile.write(content)
+        try:
+            self.wfile.write(content)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
 
     def allowed(self, auth=True):
         host = f"127.0.0.1:{self.server.server_port}"
@@ -116,14 +144,20 @@ class Handler(BaseHTTPRequestHandler):
                 intakes = self.server.staffing.listing() if not self.member else []
                 with registry.lock:
                     service = registry.service(pid)
-                    topics = service.board.read(metadata_only=True)
+                    topics = service.board.read(metadata_only=True, preview_reports=not self.member)
                     project = registry.load(pid)
+                    entries = knowledge.records(project, topics)
                     if self.member:
                         check(self.member in ROLES, "该成员已离队")
-                        return self.send(dict(topics=topics))
+                        from team_mcp import member_view
+                        return self.send(dict(topics=[member_view(t, self.member) for t in topics], knowledge=entries))
+                    for topic in topics:
+                        annotate_tests(topic)
+                        if topic.get("progress") and not topic["job"] and not topic.get("sample"):
+                            topic["retrospective"] = retrospective.summarize(dict(topic, project=pid))
                     peer = self.headers.get("X-Oneiroi-Peer")
                     thread = dict(peer=peer, **service.inbox.items(peer=peer, limit=40)) if peer in ROLES else None
-                    return self.send(dict(topics=topics, roles=dict(ROLES), modes=agents.available(),
+                    return self.send(dict(topics=topics, knowledge=entries, roles=dict(ROLES), modes=agents.available(),
                             catalog=profiles.catalog(), mail=service.inbox.items(), thread=thread, schedule=service.schedule(),
                             project=project, intakes=intakes, home=str(registry.home), projects=registry.listing(), directory=str(registry.root/pid),
                             python=sys.executable, adapter=str(ROOT / "team_mcp.py")))
@@ -153,6 +187,20 @@ class Handler(BaseHTTPRequestHandler):
                     allowed.extend(["open", "revise", "publish", "team_state", "team_adjust"])
                 if op not in allowed or self.member != data.get("actor"):
                     return self.send({"error":"该操作不属于当前成员"}, 403)
+            elif data.get("actor") != "human":
+                return self.send({"error":"成员操作须使用本人凭据，工作台以所有者身份记录"}, 403)
+            if op == "inbox_stream":
+                check(not self.member and data.get("actor") == "human", "仅项目所有者可读取即时回复")
+                since = data.get("since", -1)
+                check(type(since) is int and -1 <= since < 2**53, "无效的回复位置")
+                with registry.lock:
+                    service = registry.service(pid)
+                    registry.load(pid)
+                    peer = required(data, "peer", 31)
+                    check(peer in ROLES, "该成员已离队")
+                    live = service.inbox.stream(required(data, "id", 32), peer)
+                # Never hold a project lock while waiting for a token or a cancellation.
+                return self.send(live.read(since) if live else dict(done=True))
             if op in ("inbox_read", "inbox_send", "inbox_stop", "meeting_request", "drive", "idea",
                       "task_claim", "task_start", "artifact_read"):
                 with registry.lock:
@@ -183,9 +231,11 @@ class Handler(BaseHTTPRequestHandler):
                         check(p["autonomy"].get("autopilot"), "请先授权 PM 自主推进")
                         if op == "idea":
                             goal = required(data, "goal")
+                            if data.get("continueFrom") is not None:
+                                check(p["autonomy"].get("branches"), "继续迭代需要当前团队的 Git 分支开发权限")
                             key = service.board.act(dict(actor="human", action="idea",
-                                title=(str(data.get("title") or "").strip() or goal.splitlines()[0])[:100],
-                                goal=goal, depends=data.get("depends", [])))
+                                title=idea_title(goal, data.get("title")),
+                                goal=goal, depends=data.get("depends", []), continueFrom=data.get("continueFrom")))
                             registry.begin(pid, key, 1, "pm", "接到新想法，按需组织并交付", kickoff=True)
                         else:
                             key = registry.begin(pid, data.get("id"), data.get("version"), actor,
@@ -234,6 +284,9 @@ class Handler(BaseHTTPRequestHandler):
                 if op == "team_state":
                     return self.send(registry.staff_state(pid))
                 return self.send(registry.pm_adjust(pid, data))
+            if op == "backtest_sample":
+                from demo import backtest
+                return self.send(dict(ok=True, **backtest(registry.home)))
             if op == "inspect_local":
                 check(data.get("actor")=="human", "仅项目负责人可添加本机仓库")
                 repo, dirs = inspect_repo(required(data, "repo", 4096))
@@ -267,9 +320,9 @@ class Handler(BaseHTTPRequestHandler):
                     mode = data.get("mode")
                     check(mode in agents.MODES, "未知模型")
                     plan = agents.staff(mode, required(data,"title",120)+"\n"+required(data,"brief"), dirs)
-                    validate(plan["members"])
+                    plan = organize(plan)
                     return self.send(dict(ok=True, plan=plan))
-                project = registry.create(data) if op=="project_create" else registry.update(pid,data.get("members"),data.get("teamVersion"),data.get("profiles"))
+                project = registry.create(organize(data)) if op=="project_create" else registry.update(pid,data.get("members"),data.get("teamVersion"),data.get("profiles"))
                 return self.send(dict(ok=True,id=project["id"]))
             with registry.lock:
                 service = registry.service(pid)
@@ -296,17 +349,49 @@ class Handler(BaseHTTPRequestHandler):
             self.send({"error":str(exc)[:240]}, 400)
 
 
+class HomeBusy(RuntimeError):
+    pass
+
+
+class TeamServer(ThreadingHTTPServer):
+    # A second port must not run startup recovery over another instance's live jobs.
+    # SQLite releases this separate, empty database lock even after a crash.
+    lease = None
+
+    def claim(self, home):
+        self.lease = sqlite3.connect(home / "service.sqlite3", timeout=0, check_same_thread=False)
+        try:
+            self.lease.execute("BEGIN IMMEDIATE")
+        except sqlite3.OperationalError as exc:
+            if "locked" not in str(exc).lower():
+                raise
+            raise HomeBusy("团队数据目录正在使用。请回到已打开的 Oneiroi，或为另一个实例指定独立的 ONEIROI_HOME。") from None
+
+    def server_close(self):
+        try:
+            super().server_close()
+        finally:
+            if self.lease is not None:
+                self.lease.close()
+                self.lease = None
+
+
 def create_server(home=HOME, port=19827, demo=False):
     home = Path(home)
     home.mkdir(parents=True, exist_ok=True, mode=0o700)
-    server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
-    server.token = credential(home)
-    server.projects = Projects(home,demo=demo)
-    server.staffing = Staffing(server.projects)
-    server.imports = Imports(home)
-    server.meetings = server.projects.service("demo")
-    server.board = server.meetings.board
-    return server
+    server = TeamServer(("127.0.0.1", port), Handler)
+    try:
+        server.claim(home)
+        server.token = credential(home)
+        server.projects = Projects(home, demo=demo)
+        server.staffing = Staffing(server.projects)
+        server.imports = Imports(home)
+        server.meetings = server.projects.service("demo")
+        server.board = server.meetings.board
+        return server
+    except BaseException:
+        server.server_close()
+        raise
 
 
 def main():
@@ -320,8 +405,11 @@ def main():
     url = f"http://127.0.0.1:{args.port}"
     try:
         server = create_server(HOME, args.port, not args.empty)
-    except OSError:
-        if args.open or args.native:
+    except HomeBusy as exc:
+        print(exc, file=sys.stderr)
+        raise SystemExit(75) from None
+    except OSError as exc:
+        if exc.errno == errno.EADDRINUSE and (args.open or args.native):
             with urlopen(url + "/health", timeout=2) as r:
                 if json.load(r) == {"app":"oneiroi"}:
                     if args.open:

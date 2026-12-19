@@ -6,6 +6,7 @@ from threading import Thread, Event, RLock
 import json
 
 import agents
+import knowledge
 import branches
 import allocation
 import profiles
@@ -20,13 +21,18 @@ class Stopped(Exception):
 
 def context(topics, t, peers=False):
     decisions = [{"id": key, "decision": current(find(topics, key))} for key in t["depends"]]
-    messages = [{k: m[k] for k in ("author", "to", "body")}
+    messages = [{k: m[k] for k in ("author", "to", "body", "sender") if k in m}
                 for m in t["messages"] if m["kind"] == "message" and m["version"] == t["version"]]
     tasks = [{k: v for k, v in item.items() if k != "attempts"} for item in t["tasks"]]
     info = {"提议": t["summary"], "任务": tasks, "讨论": messages[-10:], "依赖决策": decisions}
     project = ACTIVE.get()
     if project:
-        info.update(项目=project["title"], 背景=project["brief"], 职责=project["members"])
+        info.update(项目=project["title"], 职责=project["members"])
+        info["建队背景（首项分工限启动议题）" if project.get("kickoff") and t["id"] != "T-001" else "背景"] = project["brief"]
+        info["项目知识（以当前提交复核）"] = knowledge.brief(
+            project, topics, t["goal"], focus=t["depends"], exclude=t["id"])
+        if project.get("kickoff") and not t["decisions"] and t["id"] == "T-001":
+            info["启动建议（需对照实物核实）"] = project["kickoff"]
         if project.get("intakeAnswers"):
             info["组队确认（数字对应选项编号）"] = project["intakeAnswers"]
         if project.get("repositories"):

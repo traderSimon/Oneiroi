@@ -13,7 +13,7 @@ import agents
 import pm_cli
 import profiles
 from board import check, required
-from projects import clarifications, inspect_repositories, paths_for, save_json, share_overview, validate
+from projects import clarifications, inspect_repositories, paths_for, save_json, share_overview, organize
 
 
 def timestamp():
@@ -51,7 +51,7 @@ def inputs(data):
 
 def manual_plan(job):
     return dict(
-        summary="已列出两个可调整的示例岗位。没有调用模型。",
+        summary="已配置架构师、开发和测试岗位。没有调用模型。",
         members=[
             dict(id="dev", name="dev", role="开发工程师", scope="负责实现，向测试交付可复现的版本。"),
             dict(id="qa", name="qa", role="测试工程师", scope="独立验证目标和边界，提交验收结果。"),
@@ -171,7 +171,7 @@ class Staffing:
                         kickoff=data.get("kickoff", job["plan"]["kickoff"]),
                     )
                 )
-                validate(proposal["members"])
+                proposal = organize(proposal)
                 check(len(proposal["kickoff"]) <= 6000, "启动议题请控制在 6000 字以内")
                 edited = data.get("profiles", job["plan"].get("profiles", {}))
                 check(isinstance(edited, dict), "成员模型设置有误")
@@ -234,8 +234,7 @@ class Staffing:
                         job["question"] = proposal
                         self.store(job, "ask", "PM 需要你确认一项取舍", "question")
                         return
-                    validate(proposal["members"])
-                    proposal.setdefault("profiles", {m["id"]: profiles.default() for m in proposal["members"]})
+                    proposal = organize(proposal)
                     job["plan"] = proposal
                     building = job["auto"] and job["mode"] != "manual"
                     self.store(
@@ -248,7 +247,7 @@ class Staffing:
                         return
             note("creating", "正在创建身份、工作区和启动议题")
             self.projects.create(
-                {**request, **job["plan"], "brief": prepared_brief(request)},
+                {**request, **organize(job["plan"]), "brief": prepared_brief(request)},
                 project_id=request["projectId"],
                 inspected=repos,
             )

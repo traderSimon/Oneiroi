@@ -17,9 +17,41 @@ from meeting import Meetings
 from roster import ACTIVE, DEFAULTS, valid_id, select_project
 
 
-PM = dict(id="pm", name="pm", role="产品负责人", scope="澄清目标，按交付物组队，跟踪分歧和依赖，整理纪要。")
+PM = dict(id="pm", name="pm", role="PM 兼技术负责人",
+          scope="明确目标、验收、分工和优先级，负责技术取舍、依赖与最终交付。只向所有者确认产品意图和授权。")
+ARCH = dict(id="arch", name="arch", role="架构师",
+            scope="独立检查模块边界、数据流、重复逻辑、兼容、回归与迁移成本。重大变更先审方案再查实际差异，向 PM 提交依据和修正建议。")
+LEADS = {"tl", "techlead", "tech-lead", "tech_lead", "technical_lead", "technical-lead"}
+
+
+def organize(proposal):
+    """Normalize new team proposals only. Never silently reassign an established identity."""
+    people = proposal.get("members")
+    validate(people)
+    profiles_by_id = dict(proposal.get("profiles") or {})
+    result = []
+    architect = None
+    for m in people:
+        key = m["id"]
+        if key == "pm" or key in LEADS or m["role"].lower().strip() in ("技术负责人", "tech lead", "techlead"):
+            continue
+        if key in ("arch", "architect") or m["role"] in ("架构师", "系统架构师"):
+            check(not architect, "只需要一名架构师，请合并重复的架构职责")
+            architect = dict(ARCH, scope=m["scope"] if m["scope"].startswith(ARCH["scope"]) else
+                              (ARCH["scope"] + " " + m["scope"])[:1600])
+            if key in profiles_by_id:
+                profiles_by_id["arch"] = profiles_by_id[key]
+            continue
+        result.append({**m, "name": key})
+    if not result:
+        result.append(dict(id="dev", name="dev", role="开发工程师", scope="实现需求并提交可复现的测试与交付证据。"))
+    result.insert(0, architect or ARCH.copy())
+    check(len(result) <= 12, "请保留一名架构师和最多 11 名执行成员")
+    return {**proposal, "members": result, "leadership": "pm-arch",
+            "profiles": {m["id"]: profiles_by_id.get(m["id"], profiles.default()) for m in result}}
+
 SAMPLES = {
-    "arch": ("arch", "评估架构边界，比较局部修复与结构调整的代价。"),
+    "arch": ("arch", ARCH["scope"]),
     "dev": ("dev", "负责实现和上下游兼容性，提交可复查的交付物。"),
     "qa": ("qa", "提出可复现反例，明确验收条件与回归范围。"),
 }
@@ -171,7 +203,7 @@ class Projects:
             if legacy or needs_settings or any("agentId" not in m or not (existing.parent / "people" / m["id"] / "mcp.token").exists()
                    for m in project["members"]):
                 self.persist(project)
-        self.services["demo"] = Meetings(Board(path.parent / "board.sqlite3", demo=demo), self)
+        self.services["demo"] = Meetings(Board(path.parent / "board.sqlite3", demo=demo, recover=True), self)
 
     def persist(self, p, parent=None):
         base = (parent or self.root) / p["id"]
@@ -203,6 +235,9 @@ class Projects:
                  references=data["references"] if project_id else [], members=validate(data.get("members")),
                  summary=str(data.get("summary",""))[:6000], kickoff=str(data.get("kickoff",""))[:6000],
                  created=now(), sample=False)
+        if data.get("leadership") == "pm-arch":
+            check(any(m["id"] == "arch" for m in p["members"]), "新团队需要独立架构师")
+            p["leadership"] = "pm-arch"
         p["autonomy"] = profiles.policy(data.get("autonomy", {}))
         check(not p["autonomy"]["branches"] or repos, "请先关联有提交记录的 Git 仓库")
         choices = data.get("profiles", {})
@@ -221,10 +256,15 @@ class Projects:
                 experts=[m for m in p["members"] if m["id"]!="pm"]
                 reset = ACTIVE.set(p)
                 try:
-                    Board(base / "board.sqlite3").act(dict(
-                        action="open", actor="pm", title=p["title"]+" · 启动会" if len(p["title"])<100 else "项目启动会",
-                        goal=p["brief"], summary=p["kickoff"], reviewers=[m["id"] for m in experts[:3]],
-                        tasks=[dict(owner=m["id"],title=m["scope"][:256]) for m in experts[:12]]))
+                    board = Board(base / "board.sqlite3")
+                    if p.get("leadership") and p["autonomy"]["autopilot"]:
+                        board.act(dict(action="idea", actor="human", title=p["title"], goal=p["brief"]))
+                    else:
+                        contributors = [m for m in experts if m["id"] != "arch"] or experts
+                        board.act(dict(
+                            action="open", actor="pm", title=p["title"][:106]+" · 首轮交付",
+                            goal=p["brief"], summary=p["kickoff"], reviewers=[m["id"] for m in experts[:3]],
+                            tasks=[dict(owner=m["id"],title=m["scope"][:256]) for m in contributors[:12]]))
                 finally:
                     ACTIVE.reset(reset)
             base.rename(self.root / p["id"])
@@ -282,7 +322,7 @@ class Projects:
         with self.lock:
             self.load(pid)
             if pid not in self.services:
-                self.services[pid] = Meetings(Board(self.root / pid / "board.sqlite3"), self)
+                self.services[pid] = Meetings(Board(self.root / pid / "board.sqlite3", recover=True), self)
             return self.services[pid]
 
     def board(self,pid):
@@ -397,6 +437,11 @@ class Projects:
             for key in new.keys() - old.keys():
                 check(not (self.root / pid / "people" / key).exists(),
                       f"{key} 是已离队成员的身份，请为新人指定新的 ID")
+            if p.get("leadership") == "pm-arch":
+                check("arch" in new and len(new) >= 3, "保留架构师和至少一个执行岗位")
+                check(not new.keys() & LEADS, "PM 已兼任技术负责人，无需再设技术负责人")
+                check(new["pm"]["role"] == PM["role"] and new["arch"]["role"] == ARCH["role"],
+                      "PM 与架构师是常设岗位，可调整职责或模型")
             changed = {k for k in old if old[k]!=new.get(k)}
             with service.board.transaction() as topics:
                 for t in topics:

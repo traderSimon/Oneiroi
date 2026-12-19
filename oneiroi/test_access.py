@@ -77,6 +77,18 @@ class Guardrails(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.home = Path(temp.name).resolve()
 
+    def test_only_the_owner_of_a_data_directory_can_recover_its_interrupted_jobs(self):
+        with app.create_server(self.home, 0, demo=True) as first:
+            topic = next(t for t in first.board.read() if t["status"] == "review")
+            key = first.board.start(dict(id=topic["id"], version=topic["version"], mode="codex"))
+            with self.assertRaises(app.HomeBusy):
+                app.create_server(self.home, 0)
+            self.assertEqual(app.find(first.board.read(), topic["id"])["job"]["key"], key)
+        with app.create_server(self.home, 0, demo=True) as restored:
+            saved = app.find(restored.board.read(), topic["id"])
+            self.assertIsNone(saved["job"])
+            self.assertTrue(saved["error"])
+
     def service(self):
         self.server = app.create_server(self.home, 0)
         self.addCleanup(self.server.server_close)
@@ -99,9 +111,10 @@ class Guardrails(unittest.TestCase):
         headers = {
             "Authorization": "Bearer " + token,
             "X-Oneiroi-Project": pid,
-            "X-Oneiroi-Actor": role,
             "Content-Type": "application/json",
         }
+        if role is not None:
+            headers["X-Oneiroi-Actor"] = role
         try:
             client.request(
                 "POST" if data else "GET",
@@ -121,7 +134,13 @@ class Guardrails(unittest.TestCase):
         self.assertEqual(one["members"][0]["agentId"], a + "/pm")
         self.assertEqual(two["members"][0]["agentId"], b + "/pm")
         token = (self.registry.root / a / "people/dev/mcp.token").read_text()
-        self.assertEqual(self.request(a, "dev", token), (200, {"topics": []}))
+        status, view = self.request(a, "dev", token)
+        self.assertEqual(status, 200)
+        self.assertEqual(set(view), {"topics", "knowledge"})
+        self.assertEqual(view["topics"], [])
+        self.assertEqual([(k["kind"], k["body"]) for k in view["knowledge"]], [("goal", "甲")])
+        self.assertEqual(self.request(a, "dev", token, {"actor": "dev", "action": "backtest_sample"})[0], 403)
+        self.assertFalse((self.home / "samples").exists())
         self.assertEqual(self.request(b, "dev", token)[0], 403)
         self.assertEqual(self.request(a, "pm", token)[0], 403)
         self.assertEqual(self.request(a, "dev", token, {"actor": "qa", "action": "review"})[0], 403)
@@ -130,6 +149,30 @@ class Guardrails(unittest.TestCase):
         self.assertEqual(self.request(a, "dev", token)[0], 403)
         with self.assertRaisesRegex(ValueError, "已离队"):
             self.registry.update(a, self.people)
+
+    def test_operator_records_a_review_without_speaking_as_an_employee(self):
+        self.service()
+        pid = self.make("身份")["id"]
+        token = self.server.token
+        board = self.registry.board(pid)
+        tid = board.act(dict(action="open", actor="human", title="费率", goal="核对计费",
+                             reviewers=["dev", "qa"], tasks=[dict(owner="dev", title="实现")]))
+        vote = dict(action="review", actor="dev", id=tid, version=1, verdict="agree", reason="独立意见")
+        self.assertEqual(self.request(pid, None, token, vote)[0], 403)
+        self.assertEqual(board.read()[0]["reviews"], {})
+        recorded = dict(vote, actor="human", action="record_review", reviewer="dev")
+        self.assertEqual(self.request(pid, None, token, recorded)[0], 200)
+        topic = board.read()[0]
+        self.assertEqual(topic["messages"][-1]["sender"]["agentId"], pid + "/human")
+        self.assertEqual(topic["reviews"]["dev"]["recordedBy"], "human")
+        key = (self.registry.root / pid / "people" / "qa" / "mcp.token").read_text().strip()
+        status, result = self.request(pid, "qa", key)
+        self.assertEqual(status, 200)
+        self.assertNotIn("独立意见", str(result))
+        self.assertEqual(self.request(pid, "qa", key, dict(vote, actor="qa", reason="真实意见"))[0], 200)
+        self.assertEqual(self.request(pid, None, token, dict(recorded, reviewer="qa"))[0], 400)
+        msg = board.read()[0]["messages"][-1]
+        self.assertEqual((msg["sender"]["agentId"], msg["body"]), (pid + "/qa", "真实意见"))
 
     def test_member_notes_are_scoped_versioned_and_never_implicit_from_disk(self):
         self.service()

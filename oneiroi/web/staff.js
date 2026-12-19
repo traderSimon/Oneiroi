@@ -139,9 +139,9 @@ function renderSidebar() {
   <div class="project-switch">${icon('folder')}${duplicate ? projectName(db.project, true) : `<span>${esc(db.project.title)}</span>`}${db.project.sample ? '<small>示例</small>' : ''}${icon('down')}
   <select id="pick" aria-label="切换项目"><option disabled value="" selected>切换项目</option>${db.projects.map((p) => `<option value="${esc(p.id)}">${projectName(p)}${p.sample ? ' · 示例' : ''}${p.id === projectId ? ' ✓' : ''}</option>`).join('')}</select></div>
   <nav>${nav('org', '团队总览')}${nav('talk', '直接对话')}${nav('team', '成员与身份', db.project.members.length)}${nav('inbox', '团队消息', pendingReplies || '')}${nav('pm', 'PM 跟进', db.topics.filter((t) => (t.progress?.question || t.error) && t.status !== 'paused').length || '')}${nav('tasks', '任务看板', countTasks() || '')}${nav('book', '知识库')}</nav>
-  <div class="sidehead spread">议题与会议${btn('new', window.OneiroiDrive.auto() ? '<span class="sr">提个想法</span>' : '<span class="sr">新建议题</span>', '', '', 'plus')}</div>
+  <div class="sidehead spread">项目记录${btn('new', window.OneiroiDrive.auto() ? '<span class="sr">提个想法</span>' : '<span class="sr">新建议题</span>', '', '', 'plus')}</div>
   <div class="topic-links">${db.topics.map((t) => btn('topic', `<span class="dot ${t.job?.queued ? 'review' : t.error ? 'paused' : t.status}"></span><span class="topic-title">${esc(t.title)}</span>${t.job || t.error || t.progress?.question ? `<small>${esc(window.OneiroiDrive.status(t))}</small>` : ''}`, `nav recent ${view === 'room' && t.id === active ? 'active' : ''}`, t.id)).join('') || btn('new', window.OneiroiDrive.auto() ? '提个想法' : '新建议题', 'nav', '', 'plus')}</div>
-  <div class="bottom">${btn('mcp', '连接 MCP', 'nav', '', 'plug')}${nav('guide', '协作指南')}<div class="version row"><i class="dot online"></i><small>本机服务</small> <span>v0.6.0</span></div></div>`
+  <div class="bottom">${btn('mcp', '连接 MCP', 'nav', '', 'plug')}${nav('guide', '协作指南')}<div class="version row"><i class="dot online"></i><small>本机服务</small> <span>v0.7.0</span></div></div>`
   $('#sidebar').scrollTop = folded
 }
 function resetIntake() {
@@ -159,6 +159,7 @@ function leaveIntake() {
   resetIntake()
   localStorage.removeItem(activeIntake)
 }
+const intakeDestination = (job) => (job.autonomy?.autopilot || job.autonomy?.talk ? 'talk' : 'org')
 async function intakeLanding() {
   const id = localStorage.getItem(activeIntake)
   const restore = !localStorage.getItem('oneiroi.project')
@@ -177,10 +178,11 @@ async function intakeLanding() {
     try {
       intake = await intakeRequest({ op: 'read', id: waiting?.id || id })
       if (intake.state === 'created' && intake.projectId !== projectId) {
-        const pid = intake.projectId
+        const completed = intake
+        const pid = completed.projectId
         resetIntake()
         localStorage.removeItem(activeIntake)
-        await switchProject(pid)
+        await switchProject(pid, intakeDestination(completed))
         return
       }
       if (!intake.archived && intake.state !== 'created') {
@@ -272,7 +274,7 @@ function composeProject() {
   <div class="preferences">${model ? `<label class="toggle"><input id="direct" type="checkbox" ${d.auto ? 'checked' : ''}><i></i>自动建队</label>${d.mode === 'codex' ? window.OneiroiDrive.toggle('automatic', 'PM 自主推进', d.autonomy.autopilot) : ''}<span id="directHelp">${d.auto ? (d.autonomy.autopilot && d.mode === 'codex' ? '建队后自动协作 · 最多 24 次调用' : 'PM 有疑问时会先问你') : '先看分工，确认后再建队'}</span>` : '<span>手动设置岗位和交付内容，不调用模型。</span>'}
   <span class="keyhint">${macKeys ? '⌘' : 'Ctrl+'} ↵ 发送</span></div>
   ${d.repo ? `<div class="privacy">${icon('info')}<span>${model ? 'PM 将收到项目说明、仓库名和目录概览。' : '手动组队。'}${d.references.length ? '已选摘录会供 PM 和后续会议使用。' : ''}${d.allowCodeSearch ? '已允许 MCP 成员检索代码。' : '成员的 MCP 代码检索已关闭。'}${d.mode === 'codex' && d.autonomy.branches ? `已开启分支开发。${window.OneiroiGit.notice}` : ''}</span></div>` : ''}
-  <div class="ideas">${examples.map(([ico, name], n) => btn('staff-example', name, 'idea', n, ico)).join('')}</div>
+  <div class="ideas">${!d.repo && d.mode === 'codex' ? btn('staff-trial', '试用双仓回测', 'idea', '', 'team') : ''}${examples.map(([ico, name], n) => btn('staff-example', name, 'idea', n, ico)).join('')}</div>
   <div class="inlineError" role="alert" hidden></div>
   </section>`
 }
@@ -364,7 +366,7 @@ function tick() {
   const age = Date.now() - intake.started,
     last = intake.events.at(-1)
   $('#jobClock').textContent = elapsed(age)
-  const disconnected = lost || (lastSuccess && Date.now() - lastSuccess > 5500)
+  const disconnected = lost || (!document.hidden && lastSuccess && Date.now() - lastSuccess > 5500)
   $('#connected').textContent = disconnected
     ? '本机服务暂时失联 · 正在恢复连接'
     : '本机服务在线 · 状态每秒更新'
@@ -450,6 +452,7 @@ async function updateIntake(params, quiet = false) {
       return
     }
     lastSuccess = Date.now()
+    window.OneiroiDrive.connected()
     lost = false
     if (!quiet) {
       pending = null
@@ -476,11 +479,9 @@ async function updateIntake(params, quiet = false) {
       selectedOption = -1
     }
     if (next.state === 'created') {
-      await switchProject(next.projectId)
+      await switchProject(next.projectId, intakeDestination(next))
       toast(
-        next.autonomy?.autopilot
-          ? '团队已建立，可在总览查看推进状态'
-          : '团队已建立，PM 已创建启动议题'
+        next.autonomy?.autopilot ? '团队已建立，PM 已接到首轮任务' : '团队已建立，PM 已创建启动议题'
       )
       return
     }
@@ -531,7 +532,7 @@ function sendAction(op, extra = {}) {
   return updateIntake({ op, id: intake.id, rev: intake.rev, attempt: intake.attempt, ...extra })
 }
 function pollIntake() {
-  if (view !== 'staff' || document.hidden || sending || polling || !db) {
+  if (view !== 'staff' || sending || polling || !db) {
     return
   }
   if (pending && lost) {
@@ -588,7 +589,7 @@ function editPlan() {
   const plan = intake.plan
   modal(
     '调整分工',
-    `<p>PM 已在岗。用能说明分工的英文标识区分成员，例如 dev、dev-api、qa。每位成员只属于本团队。</p>
+    `<p>PM 兼任技术负责人，架构师负责独立把关。用能说明分工的英文标识区分成员，例如 dev、dev-api、qa。每位成员只属于本团队。</p>
   ${teamForm(plan.members, false, plan.profiles)}${field('kickoff', '启动议题', plan.kickoff)}`,
     '保存并建队',
     async (data, f) => {
@@ -614,7 +615,7 @@ async function handleIntake(a, id, el) {
   if (a === 'staff-info') {
     return modal(
       'PM 怎么组队？',
-      `<p>写下目标、限制和验收条件。PM 根据交付物确定人数与职责。如果关键信息会影响分工，PM 最多提两次问题。你可以直接回答，也可以让 PM 决定。</p><p>默认由 PM 直接建队，关闭“自动建队”就能先看建议、增删岗位。启动议题需要评审，建队不会自动修改代码。</p>
+      `<p>写下目标、限制和验收条件。PM 根据交付物确定人数与职责。如果关键信息会影响分工，PM 最多提两次问题。你可以直接回答，也可以让 PM 决定。</p><p>默认由 PM 直接建队，关闭“自动建队”就能先看建议、增删岗位。开启自主推进后，PM 会直接安排工作。只有授权本地分支开发才会改动代码并提交到独立分支。</p>
   <p>Codex 的型号与强度可分别选择。持续模式会持续处理这一次请求，直到完成或停止。切换页面后仍可运行，退出应用会中断。PM 权限决定能否补人、调离空闲成员或替员工配置模型。手动更改员工配置会锁定该岗位。</p><p>模型使用本机 CLI 登录和额度。每轮发送项目目标、问答、受跟踪目录概览和你选取的代码片段。若不希望使用模型，请选择手动分工。</p><p>每次建队都会建立独立身份、工作区与成员连接。即使都有 dev，两个团队的工作记录也分开。</p>`
     )
   }
@@ -626,6 +627,34 @@ async function handleIntake(a, id, el) {
   }
   if (a === 'staff-reconnect') {
     return pending ? updateIntake(pending) : pollIntake()
+  }
+  if (a === 'staff-trial') {
+    if (draft.brief.trim() || draft.repo || draft.references.length) {
+      return toast('为保留当前内容，请在空白的新建团队页试用')
+    }
+    const initial = draft
+    return modal(
+      '试用双仓回测',
+      `<p>让 PM 组织团队，分别开发回测引擎和风险报表，再把两个仓库接起来验证。</p>
+      <p>会在本机 Oneiroi 数据目录下新建两个独立 Git 仓库。样例只含 8 天合成价格，不连接交易系统。</p>
+      <small>准备样例不调用模型。发送前可调整权限和配置。点击「让 PM 组队」才会使用 Codex 额度，并按所选权限在样例分支上开发。</small>`,
+      '准备本地样例',
+      async () => {
+        const result = await api({ action: 'backtest_sample', actor: 'human' })
+        if (draft !== initial || draft.brief.trim() || draft.repo || view !== 'staff' || intake) {
+          throw new Error('草稿已变动，未覆盖当前内容。样例留在本机 samples 目录。')
+        }
+        Object.assign(draft, {
+          title: draft.title.trim() || result.title,
+          brief: result.brief,
+          repos: result.repos,
+          repo: result.repos[0]
+        })
+        draft.autonomy.branches = draft.autonomy.autopilot
+        renderIntake()
+        toast('已准备 market-engine 和 risk-report，确认设置后发送')
+      }
+    )
   }
   if (a === 'staff-example') {
     const text = examples[Number(id)][2]
@@ -816,12 +845,17 @@ setInterval(() => {
   pollIntake()
 }, 1000)
 setInterval(() => {
-  if (!document.hidden && !lost) {
+  const activeWork =
+    db?.topics.some((t) => t.job) ||
+    db?.mail.items.some((m) => m.state === 'waiting') ||
+    db?.intakes.some(isBusy)
+  if ((!document.hidden || activeWork || !db) && (!lost || !isBusy(intake))) {
     refresh()
   }
 }, 3200)
 document.addEventListener('visibilitychange', () => {
   if (!document.hidden) {
+    lastSuccess = 0
     pollIntake()
     refresh()
   }

@@ -6,20 +6,186 @@ import subprocess
 import sys
 import tempfile
 from threading import Event
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 from uuid import uuid4
 
 import agents
+import branch_cli
 from board import Board, apply, can_publish
 from coordination import Coordination, MAX_CALLS
 import deliverables
+import repair
 from meeting import Stopped, context
 from pm_cli import consume
 from projects import Projects
 from roster import ACTIVE
 from staffing import Staffing
 from team_mcp import my_tasks
+
+
+class CorrectionGuard(unittest.TestCase):
+    def test_extra_correction_requires_new_tested_work_and_new_evidence(self):
+        def attempt(state, sha, reason, ran=True):
+            return dict(state=state, architecture=dict(decision="retry", reason=sha + " " + reason),
+                        git=dict(commits=[dict(key="r1", commit=sha)],
+                                 checks=[dict(argv=["pytest"], exit=0, testRun=ran)]))
+
+        first = attempt("revise", "a" * 40, "输出为空")
+        for commit, reason, ran, expected in [("a", "未检查异常", True, False),
+                                               ("b", "输出为空", True, False),
+                                               ("b", "未检查异常", False, False),
+                                               ("b", "未检查异常", True, True)]:
+            second = attempt("submitted", commit * 40, reason, ran)
+            with self.subTest(commit=commit, reason=reason, ran=ran):
+                self.assertEqual(repair.new_finding(dict(kind="code", attempts=[first, second])), expected)
+
+
+class ScopedScheduling(unittest.TestCase):
+    def setUp(self):
+        self.addCleanup(ACTIVE.reset, ACTIVE.set(None))
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        registry = Projects(Path(tmp.name))
+        project = registry.create(dict(title="报表", brief="导出", leadership="pm-arch",
+            members=[dict(id=k, name=k, role=k, scope=k) for k in ("arch", "dev", "qa")],
+            autonomy=dict(autopilot=True, branches=True)),
+            inspected=[dict(name=k, path=str(Path(tmp.name) / k), directories="") for k in ("a", "b")])
+        room = registry.service(project["id"])
+        self.board = room.board
+        tid = self.board.act(dict(action="idea", actor="human", title="导出", goal="修复文件重名"))
+        spec = dict(id=tid, version=1, job="drive", actor="human", mode="codex", invited=[],
+                    member=False, reason="保留原文件", teamVersion=1)
+        self.flow = Coordination(room, spec, self.board.start(spec), Event())
+        self.repos = [SimpleNamespace(key="r1", id="first"), SimpleNamespace(key="r2", id="second")]
+        self.flow.snapshot_space = SimpleNamespace(project=project["id"], repos=self.repos)
+        self.plan = dict(summary="只修复重名，可回退，不改接口", risk="local", repoKey="r2",
+                         impact="仅 r2", revisit="旧文件被覆盖", reviewers=["dev"],
+                         tasks=[dict(owner="dev", title="修复导出", kind="code", after=[])])
+
+    def test_explicit_unchanged_scope_cannot_mask_another_requested_change(self):
+        for extra, risk in (("", "local"), ("，但新增权限", "architecture"),
+                            ("，再引入第三方依赖", "architecture"), ("，还要改 r1", "architecture")):
+            with self.subTest(extra=extra):
+                topics = self.board.read()
+                topic, = topics
+                topic["goal"] += "，不变更公共接口和权限" + extra
+                plan = dict(self.plan, impact="仅 r2，保持现有文件、接口及依赖不变。")
+                self.flow.plan(topics, topic, plan, None)
+                self.assertEqual(topic["routing"]["risk"], risk)
+
+    def test_selection_survives_publication_and_rejects_reassigned_key_before_retry(self):
+        with self.flow.active() as (topics, topic):
+            self.flow.plan(topics, topic, self.plan, None)
+            self.assertEqual(topic["reviewers"], [])
+            self.assertTrue(can_publish(topic))
+            self.flow.publish(topics, topic, topic["routing"]["decision"])
+        topic, = self.board.read()
+        route = topic["routing"]
+        self.assertEqual((route["risk"], route["repoKey"], route["repoId"]), ("local", "r2", "second"))
+        selected, = self.flow.execution_repos(topic)
+        self.assertIs(selected, self.repos[1])
+        self.repos[1].id = "replacement"
+        with self.assertRaises(ValueError):
+            self.flow.prepare("v2-1", "重试")
+        self.assertNotIn("attempts", self.board.read()[0]["tasks"][0])
+
+    def test_unknown_key_never_defaults_to_all_repositories(self):
+        for key in ("r3", " r2", "", None, ["r2"]):
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                with self.flow.active() as (topics, topic):
+                    self.flow.plan(topics, topic, dict(self.plan, repoKey=key), None)
+        self.assertEqual(self.board.read()[0]["version"], 1)
+
+    def test_legacy_single_repository_plan_keeps_implicit_scope(self):
+        with self.flow.active() as (topics, topic):
+            ACTIVE.get()["repositories"].pop()
+            self.repos.pop()
+            self.plan.pop("repoKey")
+            self.plan["impact"] = "仅导出"
+            self.flow.plan(topics, topic, self.plan, None)
+            self.assertTrue(can_publish(topic))
+            self.assertNotIn("repoKey", topic["routing"])
+            self.assertEqual(self.flow.execution_repos(topic), self.repos)
+
+    def test_revised_selection_keeps_objector_and_arch(self):
+        topics = self.board.read()
+        topic, = topics
+        topic["reviews"]["qa"] = dict(verdict="change", reason="会覆盖旧文件")
+        self.flow.plan(topics, topic, self.plan, None)
+        self.assertEqual(topic["reviewers"], ["arch", "qa", "dev"])
+        self.assertFalse(can_publish(topic))
+
+    def verify_direct(self, checks):
+        self.flow.snapshot_space.import_ref = lambda repo, row: None
+        with self.flow.active() as (topics, topic):
+            self.flow.plan(topics, topic, self.plan, None)
+            self.assertEqual(topic["reviewers"], [])
+            self.flow.publish(topics, topic, topic["routing"]["decision"])
+            task, = topic["tasks"]
+            commit = dict(key="r2", repoId="second", repository="b", branch="dev", base="a" * 40, commit="b" * 40)
+            result = dict(summary="修复导出", content="调整重名逻辑", needsExecution=False)
+            runs = [dict(repo="r2", commit=commit["commit"], exit=0, testRun=True) | row for row in checks]
+            artifact = branch_cli.receipt(task, result, [commit], runs, [])
+            artifact["path"] = "delivery.md"
+            proof = dict(commits=[commit], parents=[], checks=runs, replayGap=artifact["replayGap"])
+            task["attempts"] = [dict(id=uuid4().hex, state="submitted", git=proof, file=artifact)]
+        approval = dict(summary="已通过", results=[dict(id="v2-1", decision="accept", reason="已检查")])
+        with patch.object(deliverables, "assess", return_value=approval):
+            self.flow.verify(False)
+        task, = self.board.read()[0]["tasks"]
+        return task
+
+    def test_pm_cannot_accept_supplementary_checks_as_direct_delivery(self):
+        # One valid test would be enough to close the task. Each zero-exit row below must be excluded.
+        commands = [
+            "node --check export.js", "go build ./...", "npm run build", "cargo check", "cargo test --no-run",
+            "pytest --collect-only", "go test -c", "go test -list .", "go test -list=.", "go test -args -test.list=.",
+            "go test -count=0", "go test --count 0", "go test -args -test.count=0",
+        ]
+        for flag in ("-n", "-sn", "--just-print", "-i", "-si", "--ignore-errors", "-sh", "-hs",
+                     "-sBhk", "-sv", "--hel", "--vers", "-Wtest", "--assume-new=test"):
+            commands.append("make test " + flag)
+        task = self.verify_direct([dict(argv=command.split()) for command in commands])
+        self.assertFalse(task["done"])
+        self.assertEqual(task["attempts"][-1]["state"], "external")
+        self.assertIn("实际测试", task["attempts"][-1]["detail"])
+
+    def test_directory_verbosity_and_positive_count_can_still_supply_evidence(self):
+        for command in ("make test -Ctests", "make test -sCchecks", "make test --silent --directory=checks -j2",
+                        "go test -count=1 ./..."):
+            with self.subTest(command=command):
+                self.assertTrue(branch_cli.functional_test(dict(argv=command.split(), testRun=True)))
+
+    def test_other_repository_test_cannot_cover_selected_build(self):
+        task = self.verify_direct([dict(argv=["go", "build"]), dict(repo="r1", argv=["go", "test"])])
+        self.assertFalse(task["done"])
+
+    def test_passing_test_cannot_override_a_failed_check(self):
+        task = self.verify_direct([dict(argv=["go", "test"]), dict(argv=["go", "test", "./..."], exit=1)])
+        self.assertFalse(task["done"])
+
+    def test_pm_accepts_direct_code_after_selected_repository_test(self):
+        self.plan["impact"] = "仅 r2，不引入第三方依赖"
+        task = self.verify_direct([dict(argv=["go", "build", "./..."]), dict(argv=["go", "test", "./..."])])
+        self.assertTrue(task["done"])
+        self.assertEqual(task["attempts"][-1]["state"], "accepted")
+
+    def test_ambiguous_or_risky_local_plan_requires_arch_agreement(self):
+        unscoped = {k: v for k, v in self.plan.items() if k != "repoKey"}
+        for plan in (unscoped, dict(self.plan, revisit=""), dict(self.plan, impact="修改对外接口"),
+                     dict(self.plan, summary="同时改 r1 和 r2"), dict(self.plan, summary="新增权限"),
+                     dict(self.plan, summary="不可回退"), dict(self.plan, summary="无法撤回"),
+                     dict(self.plan, impact="新增第三方依赖"),
+                     dict(self.plan, tasks=[dict(self.plan["tasks"][0], kind="test")])):
+            with self.subTest(plan=plan):
+                topics = self.board.read()
+                topic, = topics
+                self.flow.plan(topics, topic, plan, None)
+                self.assertIn("arch", topic["reviewers"])
+                topic["reviews"] = dict(dev=dict(verdict="agree"), arch=dict(verdict="unaffected"))
+                self.assertFalse(can_publish(topic))
 
 
 class CoordinationBoundaries(unittest.TestCase):
@@ -115,6 +281,18 @@ class CoordinationBoundaries(unittest.TestCase):
             self.assertNotIn("各领域意见", json.loads(context(topics, topic)))
             self.assertIn("dev", json.loads(context(topics, topic, True))["各领域意见"])
 
+    def test_autonomous_plan_keeps_long_acceptance_criteria_across_revisions(self):
+        flow = self.flow()
+        body = "修改导出路径。" + "甲" * 300 + "最后验证历史文件未覆盖"
+        plan = dict(summary="交付独立副本", reviewers=["qa"], topic="导出",
+                    tasks=[dict(owner="dev", title=body, requirements="另查并发保存")])
+        with flow.active() as (topics, topic):
+            flow.plan(topics, topic, plan, None)
+        topic = self.board.read()[0]
+        self.assertEqual(topic["tasks"][0]["title"], "修改导出路径")
+        self.assertEqual(topic["tasks"][0]["requirements"], body + "\n另查并发保存")
+        self.assertEqual(json.loads(context([topic], topic))["任务"][0]["requirements"], body + "\n另查并发保存")
+
     def test_call_limit_and_replaced_or_revoked_runs_cannot_start_work(self):
         flow = self.flow()
         with flow.active() as (_, topic):
@@ -146,6 +324,21 @@ class CoordinationBoundaries(unittest.TestCase):
         self.flow(answer="文本")
         answer = self.board.read()[0]["progress"]["answers"][-1]
         self.assertEqual((answer["answer"], answer["options"]["2"]), ("文本", "表格"))
+
+    def test_plan_limit_keeps_objections_without_assigning_a_technical_decision_to_owner(self):
+        flow = self.flow()
+        with flow.active() as (topics, t):
+            apply(topics, dict(**self.target, actor="qa", action="review",
+                               verdict="change", reason="导出仍会覆盖同名文件"))
+            t["progress"]["plans"] = 3
+        self.assertFalse(flow.decide())
+        t = self.board.read()[0]
+        self.assertIsNone(t["job"])
+        self.assertFalse(t["canPublish"])
+        self.assertEqual(t["progress"]["phase"], "blocked")
+        self.assertIn("导出仍会覆盖同名文件", t["progress"]["summary"])
+        self.assertFalse(t["progress"]["question"])
+        self.assertFalse(any(m["to"] == "human" for m in t["messages"]))
 
     def test_concurrent_start_keeps_one_receipt_across_restart(self):
         self.publish()
@@ -421,7 +614,8 @@ class CoordinationBoundaries(unittest.TestCase):
             self.registry.revise_settings(self.pid, dict(teamVersion=2, autonomy=dict(autopilot=True)))
             self.registry.begin(self.pid, self.target["id"], 1, "human", "新请求")
             self.assertTrue(self.board.read()[0]["job"]["queued"])
-        restored = Board(self.board.path).read()[0]
+        self.assertTrue(Board(self.board.path).read()[0]["job"]["queued"])
+        restored = Board(self.board.path, recover=True).read()[0]
         self.assertIsNone(restored["job"])
         self.assertEqual(restored["progress"]["used"], 0)
         self.assertEqual(restored["progress"]["phase"], "stopped")

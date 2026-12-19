@@ -51,6 +51,9 @@ class Workbench:
         try:
             selected = select_project(self.project)
             self.roster = dict(ROLES)
+            self.directory = ([pick(m, "id", "agentId", "role", "scope") for m in selected["members"]]
+                              if selected else [])
+            self.version = selected.get("teamVersion", 1) if selected else None
             if self.role not in self.roster:
                 raise TeamError("所选项目中没有这个成员，请确认 --project 和 --role。")
             self.member = {"id": self.role, "role": self.roster[self.role]}
@@ -122,7 +125,9 @@ class Workbench:
             conn.close()
 
     def topics(self):
-        topics = self._request().get("topics")
+        payload = self._request()
+        topics = payload.get("topics")
+        self.knowledge = payload.get("knowledge", [])
         if not isinstance(topics, list):
             raise TeamError("工作台未返回议题列表。")
         return topics
@@ -154,19 +159,23 @@ TARGET = {"id": TOPIC_ID, "version": VERSION}
 OFFSET = {"type": "integer", "minimum": 0, "description": "选填。继续查询时使用上次返回的 next_offset。"}
 PAGE = fields({"id": TOPIC_ID, "offset": OFFSET}, optional=("offset",))
 REVIEW_KINDS = ("agree", "change", "unaffected")
+KNOWLEDGE_KINDS = {"goal": "项目目标", "plan": "技术方案", "flow": "代码与约定",
+                   "report": "交付说明", "lesson": "踩坑复盘"}
 DISCUSSION = fields({"id": TOPIC_ID, "offset": OFFSET,
                      "review_offset": {**OFFSET, "description": "继续读取评审时填 next_review_offset。"}},
                     optional=("offset", "review_offset"))
 
 READS = {
-    "my_tasks": ("查看当前岗位的任务、接手与开工回执、交付证据、议题版本、待评审事项和收到的讨论消息时间。可按议题 id 过滤。",
+    "my_tasks": ("查看团队通讯录和职责、当前岗位的任务、接手与开工回执、交付证据、议题版本、待评审事项和收到的讨论消息时间。可按议题 id 过滤。",
                  fields({"id": TOPIC_ID, "offset": OFFSET}, optional=("id", "offset"))),
-    "knowledge_search": ("搜索团队议题和当前生效的结论。空关键词列目录。可选单列未核实草稿。草稿、示例和暂停内容不得作为执行依据。",
-                         fields({"query": string("关键词或议题 id", 256, empty=True), "offset": OFFSET,
+    "knowledge_search": ("搜索本项目议题和当前决策。knowledge.items 返回项目目标、技术方案、代码与约定、交付说明和踩坑复盘。空关键词列目录。可选单列未核实草稿。草稿、示例和暂停内容不得作为执行依据。",
+                         fields({"query": string("关键词、中文分类名或议题 id", 256, empty=True), "offset": OFFSET,
+                                 "kind": string("仅筛选 knowledge.items，省略时返回全部分类。", values=KNOWLEDGE_KINDS),
+                                 "knowledge_offset": {**OFFSET, "description": "团队知识分页，填 knowledge.next_offset。"},
                                  "include_drafts": {"type": "boolean", "default": False,
                                                     "description": "是否另查未核实的草稿。独立评审前不返回本轮会议纪要。"},
                                  "draft_offset": {**OFFSET, "description": "草稿分页，填 unverified_drafts.next_offset。"}},
-                                optional=("query", "offset", "include_drafts", "draft_offset"))),
+                                optional=("query", "kind", "offset", "knowledge_offset", "include_drafts", "draft_offset"))),
     "decision_history": ("按议题倒序追溯过往结论、影响和重审条件。历史只供核对。", PAGE),
     "discussion_read": ("读一个议题的目标、任务和讨论。未独立评审前隐藏其他人的本轮评审记录。普通发言仍可见，不能替代授权。", DISCUSSION),
 }
@@ -364,7 +373,7 @@ def visible_messages(topic, role):
 
 
 def task_details(task, siblings):
-    info = pick(task, "id", "title", "owner", "version", "done", "evidence", "at", "kind")
+    info = pick(task, "id", "title", "requirements", "owner", "version", "done", "evidence", "at", "kind")
     if task.get("after"):
         info["dependencies"] = [pick(siblings[n-1], "owner", "id", "done") for n in task["after"]]
     attempts = task.get("attempts", [])
@@ -395,6 +404,15 @@ def my_tasks(topics, role, offset, roster):
     return {"role": role, "roster": roster, **page(items, offset, 10)}
 
 
+def knowledge_match(row, query):
+    # Mirror the library's field-by-field lookup. Stringifying the evidence list
+    # makes Python punctuation (e.g. "[") match every record, even an empty list.
+    if query in KNOWLEDGE_KINDS.get(row.get("kind"), ""):
+        return True
+    return any(query in str(part).lower() for value in row.values()
+               for part in (value if isinstance(value, list) else (value,)))
+
+
 def search(topics, query, offset):
     hits = []
     for topic in topics:
@@ -408,18 +426,27 @@ def search(topics, query, offset):
     return page(hits, offset, 6)
 
 
+def is_minutes(topic, draft):
+    return draft["version"] == topic["version"] and (
+        draft.get("kind") == "minutes" or "纪要" in draft["source"] or draft["source"].startswith("示例会议")
+        or draft["body"] == (topic.get("minutes") or {}).get("conclusion"))
+
+
+def member_view(topic, role):
+    if not awaiting_review(topic, role):
+        return topic
+    return {**topic, "reviews": {}, "minutes": None,
+            "messages": list(reversed(list(visible_messages(topic, role)))),
+            "drafts": [d for d in topic["drafts"] if not is_minutes(topic, d)]}
+
+
 def draft_search(topics, query, role, offset):
     hits = []
     for topic in topics:
         hidden = awaiting_review(topic, role)
         for draft in reversed(topic["drafts"]):
-            if hidden and draft["version"] == topic["version"]:
-                # A recorded meeting summary survives later votes even when
-                # topic.minutes is cleared. Its source still identifies it.
-                if (draft.get("kind") == "minutes" or "纪要" in draft["source"]
-                        or draft["source"].startswith("示例会议")
-                        or draft["body"] == (topic.get("minutes") or {}).get("conclusion")):
-                    continue
+            if hidden and is_minutes(topic, draft):
+                continue
             if any(query in value.casefold() for value in
                    (topic["id"], topic["title"], draft["body"], draft["source"])):
                 hits.append({**heading(topic), "draft": pick(draft, "version", "author", "body", "source", "at")})
@@ -428,11 +455,11 @@ def draft_search(topics, query, role, offset):
 
 def discussion(topic, role, offset, review_offset):
     hidden = awaiting_review(topic, role)
-    votes = [(seat, pick(review, "version", "verdict", "reason", "at"))
+    votes = [(seat, pick(review, "version", "verdict", "reason", "at", "recordedBy"))
                for seat, review in topic["reviews"].items()
                if not hidden and review["version"] == topic["version"]]
     reviews = page(votes, review_offset, 10)
-    messages = [pick(m, "author", "to", "body", "at", "kind", "version") for m in visible_messages(topic, role)]
+    messages = [pick(m, "author", "sender", "to", "body", "at", "kind", "version") for m in visible_messages(topic, role)]
     return {**heading(topic), "goal": topic["goal"], "summary": topic["summary"],
             "reviewers": topic["reviewers"],
             "tasks": [task_details(t, topic["tasks"]) for t in topic["tasks"]],
@@ -473,10 +500,17 @@ def invoke(team, name, args):
             raise TeamError("找不到该议题，请用 knowledge_search 查询目录。")
     offset = args.get("offset", 0)
     if name == "my_tasks":
-        return {"member": team.member, **my_tasks(topics, team.role, offset, team.roster)}
+        return {"member": team.member, "directory": team.directory, "teamVersion": team.version,
+                **my_tasks(topics, team.role, offset, team.roster)}
     if name == "knowledge_search":
-        query = args.get("query", "").strip().casefold()
+        text = args.get("query", "").strip()
+        query = text.casefold()
+        needle = text.lower()
+        kind = args.get("kind")
         result = search(topics, query, offset)
+        hits = [row for row in team.knowledge
+                if (kind is None or row.get("kind") == kind) and knowledge_match(row, needle)]
+        result["knowledge"] = page(hits, args.get("knowledge_offset", 0), 6)
         if args.get("include_drafts", False):
             result["unverified_drafts"] = draft_search(topics, query, team.role, args.get("draft_offset", 0))
         return result

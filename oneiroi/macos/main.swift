@@ -5,7 +5,7 @@ import UniformTypeIdentifiers
 private let environment = ProcessInfo.processInfo.environment
 private let smoke = CommandLine.arguments.contains("--smoke")
 private let hidden = smoke || environment["ORCA_BACKGROUND_LAUNCH"] == "1"
-private let port = smoke ? UInt16(environment["ONEIROI_PORT"] ?? "19827") ?? 19827 : 19827
+private let port = hidden ? UInt16(environment["ONEIROI_PORT"] ?? "19827") ?? 19827 : 19827
 private let origin = URL(string: "http://127.0.0.1:\(port)/")!
 private let home = FileManager.default.homeDirectoryForCurrentUser
 private let dataPath = environment["ONEIROI_HOME"].map {
@@ -114,10 +114,13 @@ final class Workbench: NSObject, NSApplicationDelegate, WKNavigationDelegate, WK
                     guard response.statusCode == 200,
                           (try? JSONDecoder().decode([String:String].self, from: data)) == ["app":"oneiroi"]
                     else { return self.fail("本机 19827 端口正被其他服务使用。") }
-                    guard response.value(forHTTPHeaderField: "X-Oneiroi-Version") == "0.6.0"
+                    guard response.value(forHTTPHeaderField: "X-Oneiroi-Version") == "0.7.0"
                     else { return self.fail("检测到其他版本的团队服务，请先退出旧版本，再打开 Oneiroi。") }
                     self.webView.load(URLRequest(url: origin, cachePolicy: .reloadIgnoringLocalCacheData))
                 } else if let child = self.child, !child.isRunning, child.terminationStatus != 0 {
+                    if child.terminationStatus == 75 {
+                        return self.fail("团队数据目录正在使用。请回到已打开的 Oneiroi，或在任务完成后退出原服务再试。")
+                    }
                     self.fail("无法启动服务。请检查 Python 3.10+、数据目录和本机 19827 端口。")
                 } else {
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { self.probe() }
@@ -208,7 +211,7 @@ final class Workbench: NSObject, NSApplicationDelegate, WKNavigationDelegate, WK
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { self.checkRendering() }
                 return
             }
-            guard result["prefilled"] as? Bool == true, result["metrics"] as? Int == 4, result["roles"] as? Int == 2,
+            guard result["prefilled"] as? Bool == true, result["metrics"] as? Int == 4, result["roles"] as? Int == 3,
                   let json = try? JSONSerialization.data(withJSONObject: result, options: [.sortedKeys]) else {
                 return self.fail("组织总览或仓库路径检查未通过。")
             }

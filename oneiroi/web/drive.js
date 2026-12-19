@@ -3,6 +3,9 @@
 paths.inbox = 'M3 5h18v14H3zM3 6l9 7 9-7'
 pages.inbox = '团队消息'
 Object.assign(labels, {
+  dispatch: '安排工作',
+  review_request: '异步评审',
+  architecture: '架构复核',
   convene: '召集',
   queued: '已排队',
   consult: '短会',
@@ -17,6 +20,7 @@ Object.assign(labels, {
   blocked: '待处理',
   check: '核验',
   return: '退回修订',
+  repair: '退回开发',
   search: '检索',
   read: '查阅文件'
 })
@@ -85,7 +89,10 @@ window.OneiroiDrive = (() => {
       return '已交付'
     }
     if (t.progress?.question) {
-      return '等你判断'
+      return t.progress.questionKind === 'permission' ? '等你授权' : '等你判断'
+    }
+    if (t.status === 'review' && t.progress?.phase === 'blocked') {
+      return '方案待复核'
     }
     if (t.status === 'review') {
       if (!t.reviewers.length) {
@@ -151,6 +158,9 @@ window.OneiroiDrive = (() => {
     }
     if (t.error) {
       return t.error
+    }
+    if (t.status === 'review' && t.progress?.phase === 'blocked') {
+      return t.progress.summary
     }
     if (t.status === 'review') {
       if (!t.reviewers.length) {
@@ -266,7 +276,7 @@ window.OneiroiDrive = (() => {
   }
   function updateClocks() {
     const now = Date.now()
-    const stale = now - lastPoll > 12000
+    const stale = !document.hidden && now - lastPoll > 12000
     for (const node of document.querySelectorAll('[data-drive-start]')) {
       const ms = (stale ? lastPoll : now) - Date.parse(node.dataset.driveStart)
       node.textContent = elapsed(ms)
@@ -286,11 +296,13 @@ window.OneiroiDrive = (() => {
       online.querySelector('small').textContent = stale ? '等待连接' : '本机服务'
     }
   }
-  function waitDetails(t) {
+  function waitDetails(t, member = 'pm') {
     if (!t.job || t.job.queued || t.job.kind !== 'drive') {
       return ''
     }
-    const calls = Object.values(t.progress.active)
+    const calls = Object.values(t.progress.active).filter(
+      (c) => member === 'pm' || c.role === member
+    )
     if (!calls.length) {
       return ''
     }
@@ -324,7 +336,30 @@ window.OneiroiDrive = (() => {
     const action = labels[last.kind] || '更新'
     return `<small>最近进展 · ${esc(last.at.slice(11, 19))}　${role(last.author)} ${esc(action)}${files(t) ? ` · ${files(t)} / ${t.tasks.length} 项有文件` : ''}</small>`
   }
+  function usage(p) {
+    const total = p.previousCalls
+      ? ` · ${p.partialHistory ? '已记录' : '累计'} ${p.previousCalls + p.used} 次`
+      : ''
+    return `${p.round > 1 ? `第 ${p.round} 轮` : '本轮'} ${p.used}/${p.limit} 次调用${total}`
+  }
+  function selectedRepo(t) {
+    const plan = t.routing
+    if (!plan?.repoKey || !plan.repoId || plan.version !== t.version) {
+      return null
+    }
+    return t.progress?.repositories?.find((r) => r.key === plan.repoKey && r.repoId === plan.repoId)
+  }
+  function executionScope(t) {
+    const repo = selectedRepo(t)
+    if (!repo) {
+      return ''
+    }
+    const how = t.routing.risk === 'local' ? '单人执行' : '限定执行范围'
+    return `${how} · 仅 ${repo.key} ${repo.repository}`
+  }
   function briefing(t) {
+    const selected = selectedRepo(t)
+    const repos = selected ? [selected] : t.progress?.repositories
     const p = t.progress
     const running = t.job && !t.job.queued
     const proof = files(t)
@@ -336,10 +371,12 @@ window.OneiroiDrive = (() => {
     return `<section class="drive-state ${running ? 'in-progress' : ''}">
       <div data-drive-service hidden></div>
       <div class="drive-line"><div class="drive-text"><b>${running ? '<i class="live"></i>' : ''}${esc(explanation(t))}</b>${activeCall}
-      ${p && !t.job?.queued ? `<small>${role(p.caller)} 发起 · ${p.used} / ${p.limit} 次调用${proof && !running ? ` · ${proof} / ${t.tasks.length} 项有文件` : ''}</small>` : ''}
+      ${p && !t.job?.queued ? `<small>${role(p.caller)} 发起 · ${usage(p)}${proof && !running ? ` · ${proof} / ${t.tasks.length} 项有文件` : ''}</small>` : ''}
       ${latest(t)}
-      ${p?.repositories?.length ? `<small>本轮基线 · ${p.repositories.map((r) => `${esc(r.repository)} ${esc(r.base.slice(0, 9))}`).join('　')}</small>` : ''}
+      ${selected ? `<small>${esc(executionScope(t))}</small>` : ''}
+      ${repos?.length ? `<small>本轮起点 · ${repos.map((r) => `${esc(r.repository)} ${esc((r.start || r.base).slice(0, 9))}${r.start && r.start !== r.base ? ' · 继承已验收提交' : ''}`).join('　')}</small>` : ''}
       </div><div class="drive-actions">${t.job ? btn('meeting-stop', t.job.queued ? '取消排队' : '停止', 'outline', t.job.key, 'stop') : action(t)}
+      ${window.OneiroiTalk.iterationButton(t)}
       ${proof && tab !== 'tasks' ? btn('tab', '查看产出', 'outline', 'tasks', 'paper') : ''}</div></div>
       ${waitDetails(t)}
       ${!t.job && p?.options?.length && p.question ? `<div class="drive-suggestions">${p.options.map((s, i) => btn('drive-option', esc(s), 'outline', i)).join('')}</div>` : ''}
@@ -355,7 +392,7 @@ window.OneiroiDrive = (() => {
       }
     }
     if (db.mail.items.some((m) => m.state === 'waiting' && m.recipient === member)) {
-      return '正在答复同事'
+      return '正在回复'
     }
     return ''
   }
@@ -403,6 +440,27 @@ window.OneiroiDrive = (() => {
       return '执行中'
     }
     return attempts[record?.state] || '待接单'
+  }
+  function retrospective(t) {
+    const r = t.retrospective
+    if (!r?.attempts || t.job || t.status !== 'decided' || t.tasks.some((x) => !x.done)) {
+      return ''
+    }
+    if (r.attempts === 1 && !r.revisions && t.tasks[0]?.kind === 'report') {
+      return ''
+    }
+    const overlap =
+      r.peak >= 2 ? `峰值 ${r.peak} 人 · 并行 ${elapsed(r.parallelSeconds * 1000)}` : ''
+    const partial =
+      t.progress?.partialHistory || (t.progress?.previousCalls == null && t.previousCalls == null)
+    const stats = [
+      `${r.owners.length} 人执行`,
+      overlap,
+      r.revisions ? `退回 ${r.revisions} 次` : '',
+      r.calls ? `${partial ? '已记录 ' : ''}${r.calls} 次调用` : ''
+    ].filter(Boolean)
+    const description = `执行成员 · ${r.owners.join('、')}。当前版本有 ${r.attempts} 次执行记录。并行时长根据不同成员从接到分派至交回的完整重叠区间计算。${partial ? '旧记录缺少部分轮次，调用次数仅含可核实的记录。' : '调用次数合计各轮推进。'}不含组队和单独对话。`
+    return `<div class="delivery-stats" title="${esc(description)}">${icon('team')}<span>${esc(stats.join(' · '))}</span></div>`
   }
   function results(t, x) {
     return (x.attempts || [])
@@ -528,6 +586,9 @@ window.OneiroiDrive = (() => {
       answer
     })
     active = t.id
+    if (view === 'talk') {
+      return
+    }
     view = 'room'
     tab = 'chat'
     window.scrollTo(0, 0)
@@ -674,13 +735,16 @@ window.OneiroiDrive = (() => {
     badge,
     intro,
     briefing,
+    executionScope,
     waitDetails,
     duration,
     latest,
+    usage,
     connected,
     updateClocks,
     activity,
     results,
+    retrospective,
     taskState,
     startReceipt,
     messages,

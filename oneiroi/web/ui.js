@@ -33,7 +33,7 @@ const token = $('meta[name=local-access]').content
 let projectId = localStorage.getItem('oneiroi.project') || 'demo'
 let db,
   active,
-  view = 'org',
+  view = localStorage.getItem('oneiroi.chat') === projectId ? 'talk' : 'org',
   tab = 'chat',
   notify,
   snapshot,
@@ -65,8 +65,12 @@ const labels = {
 }
 const current = () => db.topics.find((t) => t.id === active)
 const role = (r) => (r === 'human' ? '我' : r === 'pm' ? 'PM' : esc(r))
+function initials(id) {
+  const parts = id.split(/[-_]/).filter(Boolean)
+  return (parts.length > 1 ? parts[0][0] + parts.at(-1)[0] : id.slice(0, 2)).toUpperCase()
+}
 const avatar = (r) =>
-  `<span class="avatar ${esc(r)}">${['pm', 'arch', 'dev', 'qa'].includes(r) ? icon(r) : esc(r === 'human' ? '我' : r.slice(0, 2).toUpperCase())}</span>`
+  `<span class="avatar ${esc(r)}">${['pm', 'arch', 'dev', 'qa'].includes(r) ? icon(r) : esc(r === 'human' ? '我' : initials(r))}</span>`
 const tag = (s, name) => `<span class="pill ${esc(s)}">${esc(name || labels[s])}</span>`
 const stamp = (m) => esc(m.at?.slice(11, 16))
 const itemTitle = (t) =>
@@ -186,6 +190,14 @@ function currentVersion() {
 }
 function render() {
   const selection = window.OneiroiTalk.position()
+  if (view === 'talk') {
+    localStorage.setItem('oneiroi.chat', projectId)
+  } else if (localStorage.getItem('oneiroi.chat') === projectId) {
+    localStorage.removeItem('oneiroi.chat')
+  }
+  if (view !== 'talk') {
+    window.OneiroiTalk.unsubscribe()
+  }
   const t = current(),
     room = view === 'room' && t
   window.OneiroiStaff.renderSidebar()
@@ -194,23 +206,25 @@ function render() {
     return window.OneiroiStaff.renderIntake()
   }
   const actions =
-    view === 'org'
-      ? window.OneiroiDrive.topAction()
-      : room
-        ? t.status === 'review'
-          ? btn('revise', '修订提案', 'outline', '', 'edit', !!t.job) +
-            (t.canPublish
-              ? btn('publish', '发布决策', 'primary', '', 'done')
-              : btn(
-                  'meeting',
-                  t.job?.queued ? '排队中' : t.job ? '进行中' : '单次会议',
-                  'outline',
-                  '',
-                  'play',
-                  !!t.job || !!t.progress?.question
-                ))
-          : btn('revise', '发起复核', 'outline', '', 'edit', !!t.job)
-        : window.OneiroiDrive.topAction()
+    view === 'talk'
+      ? btn('choices-admin', '模型与权限', 'quiet', '', 'tuning')
+      : view === 'org'
+        ? window.OneiroiDrive.topAction()
+        : room
+          ? t.status === 'review'
+            ? btn('revise', '修订提案', 'outline', '', 'edit', !!t.job) +
+              (t.canPublish
+                ? btn('publish', '发布决策', 'primary', '', 'done')
+                : btn(
+                    'meeting',
+                    t.job?.queued ? '排队中' : t.job ? '进行中' : '单次会议',
+                    'outline',
+                    '',
+                    'play',
+                    !!t.job || !!t.progress?.question
+                  ))
+            : btn('revise', '发起复核', 'outline', '', 'edit', !!t.job)
+          : window.OneiroiDrive.topAction()
   $('#bar').innerHTML =
     `<div class="row">${btn('menu', '<span aria-label="菜单"></span>', 'mobile', '', 'menu')}${btn('staff-pane', '<span class="sr">展开侧栏</span>', 'unfold', '', 'pane')}<span class="muted desktop">${esc(db.project.title.slice(0, 24))} <span class="slash">/</span></span><strong>${pages[view]}</strong></div><div class="row">${actions}</div>`
   $('#page').innerHTML = room ? meeting(t) : directory()
@@ -254,8 +268,8 @@ function meeting(t) {
     }
     </div>
     <aside class="rail"><section><div class="spread"><h3>领域评审</h3><small>${unassigned ? '尚未邀请' : `${votes.length} / ${t.reviewers.length} 已回复`}</small></div>
-    ${t.reviewers.map((r) => `<div class="person">${avatar(r)}${role(r)}${t.reviews[r] ? tag(t.reviews[r].verdict) : tag('', '待回应')}</div>`).join('')}
-    ${t.status === 'review' && !unassigned ? `<div class="spread"><small>${blocked ? `${blocked} 项修改意见` : t.canPublish ? '满足发布条件' : '等待领域确认'}</small>${btn('review', '代录意见', 'text', '', '', !!t.job)}</div>` : ''}
+    ${t.reviewers.map((r) => `<div class="person">${avatar(r)}${role(r)}${t.reviews[r] ? tag(t.reviews[r].verdict, t.reviews[r].recordedBy === 'human' ? `代录 · ${labels[t.reviews[r].verdict]}` : '') : tag('', '待回应')}</div>`).join('')}
+    ${t.status === 'review' && !unassigned ? `<div class="spread"><small>${blocked ? `${blocked} 项修改意见` : t.canPublish ? '满足发布条件' : '等待领域确认'}</small>${t.routing ? '' : btn('review', '代录意见', 'text', '', '', !!t.job)}</div>` : ''}
     </section>
     ${t.walkthrough && v === 1 && t.status === 'review' ? `<section><h3>试一试</h3><div><p class="muted">让 PM 采纳异议，调整方案后再请三位成员复核。</p></div>${btn('walkthrough', '体验第二轮评审 →', 'wide outline', '', '', !!t.job)}<small>使用预置示例，不消耗模型额度</small></section>` : ''}
     <section><div class="spread"><h3>任务分工</h3>${btn('tab', '查看全部', 'text', 'tasks')}</div>
@@ -279,7 +293,7 @@ function taskCards(t, global = false) {
       (x) => `<div class="card task-receipt" id="task-${esc(t.id)}-${esc(x.id)}">
     <div class="spread"><div class="row">${avatar(x.owner)}<b>${role(x.owner)}</b>${tag(t.status === 'decided' && x.done ? 'agree' : '', window.OneiroiDrive.taskState(t, x))}</div>
     ${!t.job && !x.done && t.status === 'decided' && (x.after || []).every((n) => t.tasks[n - 1].done) ? btn('complete', '登记交付', 'outline', `${t.id}/${x.id}`) : ''}</div>
-    <p>${esc(x.title)}</p>${window.OneiroiDesk.task(t, x)}${window.OneiroiDrive.results(t, x)}${x.evidence && !x.attempts?.at(-1)?.git ? `<small>交付证据 · ${esc(x.evidence)}</small>` : ''}
+    <p>${esc(x.title)}</p>${x.requirements ? `<p class="muted">${esc(x.requirements)}</p>` : ''}${window.OneiroiDesk.task(t, x)}${window.OneiroiDrive.results(t, x)}${x.evidence && !x.attempts?.at(-1)?.git ? `<small>交付证据 · ${esc(x.evidence)}</small>` : ''}
     ${x.evidence && x.attempts?.at(-1)?.git && x.deliveredBy === 'human' ? `<p class="manual-proof">负责人登记 · ${esc(x.evidence)}</p>` : ''}
     ${global ? btn('topic', `${esc(t.title)} ↗`, 'text', t.id) : ''}</div>`
     )
@@ -381,6 +395,9 @@ function followup() {
   )
 }
 function directory() {
+  if (view === 'book') {
+    return window.OneiroiLibrary.page()
+  }
   if (view === 'talk') {
     return window.OneiroiTalk.page()
   }
@@ -396,32 +413,17 @@ function directory() {
   const contents = {
     room: () => '<div class="empty">创建第一个议题，邀请受影响的成员参与决策。</div>',
     pm: () => followup(),
-    tasks: () => db.topics.map((t) => taskCards(t, true)).join(''),
-    book: () => `<input id="query" type="search" placeholder="搜索结论、影响、复核条件或草稿…" aria-label="搜索知识库">
-      <h2 class="sidehead">生效决策</h2>${
-        db.topics
-          .filter((t) => t.status === 'decided')
-          .map(
-            (t) =>
-              `<button data-a="topic" data-id="${t.id}" class="card"><div class="tags">${itemTitle(t)}</div><h2>${esc(t.title)}</h2>${decision(t.decisions.at(-1))}</button>`
-          )
-          .join('') || '<small>尚未有生效决策</small>'
-      }
-      <h2 class="sidehead">知识草稿 · 仅供参考</h2>${db.topics.flatMap((t) => t.drafts.map((d) => `<button class="card" data-a="topic" data-id="${t.id}"><small>${esc(t.title)} · v${d.version} · ${role(d.author)} · ${esc(d.source)}</small><p>${esc(d.body)}</p></button>`)).join('') || '<small>暂无草稿</small>'}`
+    tasks: () => db.topics.map((t) => taskCards(t, true)).join('')
   }
   const intro = {
     pm: '优先查看需要你判断的事项。PM 的问题、运行进度和待验证的交付都会出现在这里。',
     tasks: '决策生效后可登记交付证据。暂停时，相关任务会同步冻结。',
-    book: '只有生效决策可以作为当前依据。历史版本和讨论保存在原议题。',
     room: '从目标开始，把相关成员拉到同一个讨论里。'
   }
   return `<div class="listpage"><h1>${pages[view]}</h1><p class="intro">${intro[view]}</p>${contents[view]()}</div>`
 }
 function filterBook() {
-  const q = $('#query').value.trim().toLowerCase()
-  document
-    .querySelectorAll('.listpage .card')
-    .forEach((el) => (el.hidden = !el.textContent.toLowerCase().includes(q)))
+  window.OneiroiLibrary.filter($('#query').value)
 }
 function roleOptions(id, roles = Object.keys(db.roles)) {
   return roles
@@ -433,7 +435,7 @@ function field(key, label, value = '', rows = 3, hint = '') {
   return `<label for="f-${key}">${label}</label>${rows ? `<textarea id="f-${key}" name="${key}" rows="${rows}" placeholder="${esc(hint)}" required maxlength="6000">${esc(value)}</textarea>` : `<input id="f-${key}" name="${key}" placeholder="${esc(hint)}" value="${esc(value)}" required maxlength="${key === 'title' ? 120 : 512}">`}`
 }
 const taskRow = (task = {}) =>
-  `<div class="row taskrow"><select name="owner" aria-label="负责人">${roleOptions(task.owner || 'dev')}</select><input maxlength="256" name="task" required placeholder="交付物与验收条件" value="${esc(task.title)}">${btn('removeTask', '<span aria-label="移除任务"></span>', '', '', 'close')}</div>`
+  `<div class="taskrow"><div class="row"><select name="owner" aria-label="负责人">${roleOptions(task.owner || 'dev')}</select><input maxlength="256" name="task" required placeholder="交付物与验收条件" value="${esc(task.title)}">${btn('removeTask', '<span aria-label="移除任务"></span>', '', '', 'close')}</div><textarea name="requirements" maxlength="4000" aria-label="验收条件" ${task.requirements ? '' : 'hidden'}>${esc(task.requirements)}</textarea></div>`
 function proposalForm(t) {
   return `<label>受影响的评审成员</label>${Object.keys(db.roles)
     .filter((r) => r !== 'pm')
@@ -493,11 +495,19 @@ function modal(title, content, submit, handler) {
 }
 function extractPlan(f) {
   const reviewers = f.getAll('reviewers'),
-    titles = f.getAll('task')
+    titles = f.getAll('task'),
+    details = f.getAll('requirements')
   if (!reviewers.length || !titles.length) {
     throw new Error('至少邀请一名评审并指定一项任务')
   }
-  return { reviewers, tasks: f.getAll('owner').map((owner, i) => ({ owner, title: titles[i] })) }
+  return {
+    reviewers,
+    tasks: f.getAll('owner').map((owner, i) => ({
+      owner,
+      title: titles[i],
+      ...(details[i]?.trim() ? { requirements: details[i].trim() } : {})
+    }))
+  }
 }
 function syncMode() {
   const manual = $('#engine').value === 'manual'
@@ -551,6 +561,9 @@ async function handle(a, id, el) {
     ].includes(a)
   ) {
     return projectAction(a, id, el)
+  }
+  if (a.startsWith('library-')) {
+    return window.OneiroiLibrary.handle(a, id)
   }
   if (a.startsWith('talk-')) {
     return window.OneiroiTalk.handle(a, id)
@@ -631,7 +644,7 @@ async function handle(a, id, el) {
       <select id="connectClient" aria-label="客户端"><option value="codex">Codex · 仅 MCP</option><option value="standalone">Codex · 模型与 MCP</option><option value="json">Claude Code · JSON</option></select></div>
       <p id="connectScope"></p><small id="profileInfo"></small><pre id="config"></pre>
       ${btn('copy', '复制 MCP 配置', 'outline', '', 'paper')}
-      <p>用 my_tasks 确认团队和身份。通过 artifact_read 阅读任务文件，task_claim 确认接手，完成后用 task_complete 和接手时返回的执行编号回填证据。用 inbox_read 收信，inbox_send 直接联系同事。</p><p>${db.project.allowCodeSearch ? '已启用 code_search，可跨仓检索或指定单个仓库。' : '在「管理仓库」开启授权后，成员就能用 code_search 跨仓查找代码。'}本地同一系统账号下请只接入可信的 Agent。</p>`
+      <p>用 my_tasks 确认团队和身份。用 knowledge_search 检索当前方案、代码路径和踩坑记录。通过 artifact_read 阅读任务文件，task_claim 确认接手，完成后用 task_complete 和接手时返回的执行编号回填证据。用 inbox_read 收信，inbox_send 直接联系同事。</p><p>${db.project.allowCodeSearch ? '已启用 code_search，可跨仓检索或指定单个仓库。' : '在「管理仓库」开启授权后，成员就能用 code_search 跨仓查找代码。'}本地同一系统账号下请只接入可信的 Agent。</p>`
     )
     const update = () => mcpConfig($('#connectRole').value)
     $('#connectRole').onchange = $('#connectClient').onchange = update
@@ -714,8 +727,7 @@ async function handle(a, id, el) {
     <label>评审成员</label><select name="member">${roleOptions('', t.reviewers)}</select>
     <label>意见</label><select name="verdict"><option value="change">需修改</option><option value="agree">同意</option><option value="unaffected">无影响</option></select>${field('reason', '依据、影响范围与验证方式')}`,
       '记录意见',
-      ({ member, reason, verdict }) =>
-        act('review', { actor: member, reason: `[用户代录] ${reason}`, verdict })
+      ({ member, reason, verdict }) => act('record_review', { reviewer: member, reason, verdict })
     )
   }
   if (a === 'draft') {
@@ -946,11 +958,12 @@ function organization(overview) {
     </div>`
 }
 function memberField(m = {}, edit = false, config) {
+  const fixed = m.id === 'pm' || (m.id === 'arch' && (!edit || db.project.leadership === 'pm-arch'))
   return `<div class="member-form">
-  <div class="row"><input name="mid" aria-label="成员 ID" pattern="[a-z][a-z0-9_\\-]{0,30}" required placeholder="职责 ID，如 dev-api" value="${esc(m.id)}" ${edit ? 'readonly' : ''}>
-  <input name="mrole" aria-label="岗位" required maxlength="64" placeholder="岗位" value="${esc(m.role)}">
-  ${m.id === 'pm' ? '' : btn('removeMember', '<span aria-label="移除成员"></span>', '', '', 'close')}</div>
-  <textarea name="mscope" required maxlength="1600" rows="2" aria-label="职责" placeholder="负责什么，边界在哪里，向谁交付">${esc(m.scope)}</textarea>${db.modes.codex ? window.OneiroiChoices.controls(m.id || '', config, 'member') : ''}</div>`
+  <div class="row"><input name="mid" aria-label="成员 ID" pattern="[a-z][a-z0-9_\\-]{0,30}" required placeholder="职责 ID，如 dev-api" value="${esc(m.id)}" ${edit || fixed ? 'readonly' : ''}>
+  <input name="mrole" aria-label="岗位" required maxlength="64" placeholder="岗位" value="${esc(m.role)}" ${fixed ? 'readonly' : ''}>
+  ${fixed ? '' : btn('removeMember', '<span aria-label="移除成员"></span>', '', '', 'close')}</div>
+  <textarea name="mscope" required maxlength="1600" rows="2" aria-label="职责" placeholder="长期职责、协作对象与边界。具体分工由 PM 在每项任务中安排">${esc(m.scope)}</textarea>${db.modes.codex ? window.OneiroiChoices.controls(m.id || '', config, 'member') : ''}</div>`
 }
 function extractMembers(f) {
   return f.getAll('mid').map((id, i) => ({
@@ -963,12 +976,13 @@ function extractMembers(f) {
 function teamForm(members, edit = false, config) {
   return `<div id="members">${members.map((m) => memberField(m, edit, config?.[m.id])).join('')}</div>${btn('addMember', '增加成员', 'text', '', 'plus')}`
 }
-async function switchProject(pid) {
+async function switchProject(pid, destination = 'org') {
+  window.OneiroiTalk.unsubscribe()
   window.OneiroiStaff.leaveIntake()
   ++requestSerial
   projectId = pid
   active = undefined
-  view = 'org'
+  view = destination
   tab = 'chat'
   snapshot = ''
   db = undefined

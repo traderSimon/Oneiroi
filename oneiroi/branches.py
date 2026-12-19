@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from contextlib import contextmanager, ExitStack
 from contextvars import ContextVar
+from copy import deepcopy
 from hashlib import sha256
 import os
 from pathlib import Path
@@ -45,6 +46,16 @@ def repositories(project):
     return [Repository(repo, n) for n, repo in enumerate(project["repositories"], 1)]
 
 
+def inherited_rows(commits, parents):
+    def repo_id(row):
+        if isinstance(row, dict) and isinstance(row.get("repoId"), str):
+            return row["repoId"]
+
+    # Keep malformed receipts for individual validation without shadowing other repositories.
+    written = {repo_id(row) for row in commits} - {None}
+    return [row for row in parents if repo_id(row) not in written]
+
+
 def predecessors(topic, task):
     rows = {}
     # Start from the employee's previous submission. It may already integrate all dependencies.
@@ -54,11 +65,12 @@ def predecessors(topic, task):
         for attempt in reversed(prior.get("attempts", [])):
             git_data = attempt.get("git", {})
             commits = git_data.get("commits", [])
-            written = {row["repoId"] for row in commits}
-            tips = commits + [p for p in git_data.get("parents", []) if p["repoId"] not in written]
+            tips = commits + inherited_rows(commits, git_data.get("parents", []))
             if tips:
                 for row in tips:
-                    rows[row["commit"], row["repoId"]] = row
+                    check(isinstance(row, dict) and all(isinstance(row.get(k), str)
+                          for k in ("commit", "repoId", "key")), "前序提交缺少仓库或版本标识")
+                    rows[row["commit"], row["repoId"], row["key"]] = row
                 break
     return list(rows.values())
 
@@ -159,6 +171,7 @@ def reference(root):
 
 class Repository:
     def __init__(self, repo, index):
+        check(type(index) is int and index > 0, "仓库编号无效")
         self.source = Path(repo["path"])
         self.key = f"r{index}"
         self.name = repo["name"]
@@ -171,6 +184,9 @@ class Repository:
         self.skipped = {
             e[2:] for e in git(self.source, "ls-files", "-t", "-z").split(b"\0") if e.startswith(b"S ")
         }
+        self.sparse = bool(self.skipped) or git(
+            self.source, "config", "--bool", "--default=false", "core.sparseCheckout"
+        ).strip() == b"true"
 
     def check_root(self):
         check(
@@ -193,23 +209,23 @@ class Repository:
 
     def describe(self):
         return dict(
-            repository=self.name, key=self.key, repoId=self.id, base=self.base, sparse=bool(self.skipped)
+            repository=self.name, key=self.key, repoId=self.id, base=self.base, sparse=self.sparse
         )
 
-    def seed(self, folder, metadata):
-        if not self.skipped:
-            git(
-                folder,
-                "fetch",
-                "-q",
-                "--no-recurse-submodules",
-                "--depth=1",
-                "--no-tags",
-                str(self.source),
-                self.base,
-                message=self.name + " · 无法读取本机提交，请先补齐本地对象",
-            )
+    def matches(self, row):
+        return (isinstance(row, dict) and row.get("key") == self.key and row.get("repoId") == self.id
+                and row.get("repository") == self.name and row.get("base") == self.base)
+
+    def seed(self, folder, metadata, *, commit=None):
+        if commit is None:
+            commit = self.base
+        if not self.sparse:
+            git(folder, "fetch", "-q", "--no-recurse-submodules", "--depth=1", "--no-tags",
+                str(self.source), commit, message=self.name + " · 无法读取本机提交，请先补齐本地对象")
             (metadata / "FETCH_HEAD").unlink(missing_ok=True)
+            return
+        if commit != self.base:
+            self.sparse_delivery(folder, metadata, commit)
             return
         gitdir = Path(os.fsdecode(git(self.source, "rev-parse", "--absolute-git-dir").rstrip(b"\n")))
         rules = gitdir / "info" / "sparse-checkout"
@@ -224,49 +240,99 @@ class Repository:
                 _, kind, value = fields.split()
                 if kind == b"tree" or kind == b"blob" and path not in self.skipped:
                     needed.add(value)
-        pack = metadata.parent / (self.key + ".pack")
-        git(
-            self.source,
-            "pack-objects",
-            "--stdout",
-            "-q",
-            "--window=0",
-            data=b"\n".join(needed) + b"\n",
-            output=pack,
-            message=self.name + " · 稀疏目录中缺少本机对象，请先补齐文件",
-        )
         git(folder, "config", "core.repositoryformatversion", "1")
         git(folder, "config", "extensions.partialClone", "snapshot")
         git(folder, "config", "remote.snapshot.promisor", "true")
-        git(folder, "index-pack", "--stdin", "--promisor", data=pack)
-        pack.unlink()
-        (metadata / "shallow").write_text(self.base + "\n", encoding="ascii")
+        self.sparse_pack(folder, metadata, self.base, needed)
         git(folder, "config", "core.sparseCheckout", "true")
         (metadata / "info").mkdir(exist_ok=True)
         (metadata / "info" / "sparse-checkout").write_bytes(rules.read_bytes())
 
+    def sparse_pack(self, folder, metadata, commit, needed):
+        pack = metadata.parent / (self.key + ".pack")
+        try:
+            git(
+                self.source, "pack-objects", "--stdout", "-q", "--window=0",
+                data=b"\n".join(needed) + b"\n", output=pack,
+                message=self.name + " · 稀疏目录中缺少本机对象，请先补齐文件",
+            )
+            git(folder, "index-pack", "--stdin", "--promisor", data=pack)
+        finally:
+            pack.unlink(missing_ok=True)
+        with (metadata / "shallow").open("a", encoding="ascii") as shallow:
+            shallow.write(commit + "\n")
+
+    def sparse_delivery(self, folder, metadata, commit):
+        # A depth-one fetch would also copy excluded blobs. Only extend the visible baseline.
+        needed = {commit.encode(), git(self.source, "rev-parse", commit + "^{tree}").strip()}
+        raw = git(self.source, "diff-tree", "--no-renames", "--no-abbrev", "-r", "-t", "-z",
+                  self.base, commit, "--")
+        entries = iter(raw.split(b"\0")[:-1])
+        added = []
+        for fields, path in zip(entries, entries, strict=True):
+            _, mode, _, value, status = fields.split()
+            if mode not in (b"040000", b"160000"):
+                check(path not in self.skipped, "交付包含超出稀疏范围的路径")
+                if status == b"A":
+                    added.append(path)
+            if mode not in (b"000000", b"160000"):
+                needed.add(value)
+        if added:
+            check_sparse_additions(metadata, added)
+        self.sparse_pack(folder, metadata, commit, needed)
+
+    def check_receipt(self, row):
+        check(self.matches(row) and isinstance(row.get("commit"), str)
+              and OID.fullmatch(row["commit"]) and row["commit"] != self.base, "交付版本与当前仓库不匹配")
+        commit = row["commit"]
+        git(self.source, "merge-base", "--is-ancestor", self.base, commit)
+        start = self.base if row.get("integration") else oid(self.source, commit + "^")
+        check(row.get("start", start) == start and
+              row.get("files") == sorted(changed_paths(self.source, base=start, target=commit)),
+              "交付起点或文件清单与提交不一致")
+
     def validate(self, evidence, project):
-        branch = evidence["branch"]
+        check(self.matches(evidence), "前次交付与当前仓库或基线不同，请先核对版本，再重新分工")
+        branch = evidence.get("branch")
+        commit = evidence.get("commit")
         check(
-            evidence.get("repoId") == self.id and evidence.get("base") == self.base,
-            "前次交付与当前仓库或基线不同，请先核对版本，再重新分工",
-        )
-        check(
-            re.fullmatch(
+            isinstance(branch, str) and re.fullmatch(
                 r"oneiroi/" + re.escape(project) + r"/[a-z][a-z0-9_-]{0,30}/t-\d+-v\d+-\d+-[0-9a-f]{10}",
                 branch,
             )
-            and OID.fullmatch(evidence["commit"]),
+            and isinstance(commit, str) and OID.fullmatch(commit) and commit != self.base,
             "无法识别该分支回执",
         )
+        tip = git(self.source, "show-ref", "--verify", "--hash", "refs/heads/" + branch).strip()
         check(
-            oid(self.source, "refs/heads/" + branch) == evidence["commit"],
+            tip == commit.encode() and oid(self.source, commit) == commit,
             "交付分支已被移动，请复核提交后再执行",
         )
 
 
-def changed_paths(root, *, base=None):
-    revisions = [base, "HEAD"] if base else ["HEAD"]
+def check_sparse_additions(metadata, paths):
+    """Let Git apply the exact checkout rules to empty placeholders, before importing any blobs."""
+    check(len(paths) <= 2000, "请分批核对大规模新增的稀疏文件")
+    rules = (metadata / "info" / "sparse-checkout").read_bytes()
+    with tempfile.TemporaryDirectory(prefix="oneiroi-sparse-") as tmp:
+        check_root = Path(tmp)
+        git(check_root, "init", "-q", "--template=")
+        empty = git(check_root, "hash-object", "-w", "--stdin").strip()
+        entries = b"".join(b"100644 " + empty + b"\t" + path + b"\0" for path in paths)
+        git(check_root, "update-index", "-z", "--index-info", data=entries)
+        tree = git(check_root, "write-tree").strip().decode("ascii")
+        git(check_root, "read-tree", "--empty")
+        info = check_root / ".git" / "info"
+        info.mkdir(exist_ok=True)
+        (info / "sparse-checkout").write_bytes(rules)
+        git(check_root, "-c", "core.sparseCheckout=true", "read-tree", "-m", "-u", tree,
+            message="无法根据本次稀疏检出规则核实新增文件")
+        visible = {e[2:] for e in git(check_root, "ls-files", "-t", "-z").split(b"\0") if e.startswith(b"H ")}
+        check(visible == set(paths), "新增文件不在本次稀疏检出范围内")
+
+
+def changed_paths(root, *, base=None, target="HEAD"):
+    revisions = [base, target] if base else [target]
     raw = git(
         root, "diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--name-only", "-z", *revisions, "--"
     )
@@ -300,16 +366,28 @@ class Space:
         self.meta = self.root / "metadata"
         self.code.mkdir()
         self.meta.mkdir()
-        self.repos = repos
+        self.repos = tuple(repos)
+        check(self.repos and all(isinstance(r, Repository) for r in self.repos), "工作区缺少有效仓库")
+        self.by_key = {r.key: r for r in self.repos}
+        check(len(self.repos) == len(self.by_key) == len({r.id for r in self.repos}), "工作区仓库标识重复")
         self.project = project
         self.branch = branch
         self.role = role
         self.starts = {}
+        self.origins = {}
         self.inherited = []
+        self._staged = {}
+
+    def contains(self, repo):
+        return self.by_key.get(repo.key) is repo
 
     def checkout(self, stop, parents=(), template=None):
-        by_repo = {r.id: r for r in self.repos}
-        check(all(p["repoId"] in by_repo for p in parents), "上次交付关联的仓库已移除，请先核对范围")
+        if template:
+            check(template.project == self.project and all(template.contains(r) for r in self.repos),
+                  "仓库与原始快照不匹配")
+        parents = tuple(parents)
+        check(all(any(repo.matches(p) for repo in self.repos) for p in parents),
+              "前序提交与本次仓库范围或基线不匹配")
         for repo in self.repos:
             check(not stop.is_set(), "已停止准备 Git 分支")
             repo.check_root()
@@ -328,13 +406,14 @@ class Space:
                     str(folder),
                 )
                 repo.seed(folder, self.meta / repo.key)
+            self.origins[repo.key] = template.starts[repo.key] if template else repo.base
             git(
                 folder,
                 "checkout",
                 "-q",
                 "-b",
                 self.branch,
-                repo.base,
+                self.origins[repo.key],
                 message=repo.name + " · 无法检出该版本，请检查仓库路径与磁盘空间",
             )
             for row in parents:
@@ -355,6 +434,8 @@ class Space:
         return self
 
     def copy_index(self, source, repo):
+        check(self.project == source.project and self.contains(repo) and source.contains(repo),
+              "只能复制本次工作区内的仓库")
         # All metadata here was created by this run. Only immutable temporary Git objects are shared.
         original = source.meta / repo.key
         target = self.meta / repo.key
@@ -374,9 +455,17 @@ class Space:
         (folder / ".git").write_text("gitdir: " + target.as_posix() + "\n", encoding="utf-8")
         git(folder, "checkout-index", "-a", message="无法按提交还原代码副本")
 
-    def import_ref(self, repo, row):
+    def import_ref(self, repo, row, *, readonly=False):
+        check(self.contains(repo), "提交不属于本次工作区")
         repo.validate(row, self.project)
+        # Accepted iteration tips carry only the validated branch and commit, without a task manifest.
+        if readonly or "task" in row or "files" in row:
+            repo.check_receipt(row)
         folder = self.code / repo.key
+        if readonly:
+            commit = row["commit"]
+            repo.seed(folder, self.meta / repo.key, commit=commit)
+            return
         git(
             folder,
             "fetch",
@@ -397,13 +486,15 @@ class Space:
             clean = copy.code / repo.key
             copy.copy_index(self, repo)
             copy.starts[repo.key] = oid(clean)
-            check(copy.starts[repo.key] == oid(folder), "测试副本与提交不一致")
+            expected = self._staged.get(repo.key, {}).get("commit", self.starts[repo.key])
+            check(copy.starts[repo.key] == oid(folder) == expected, "测试副本与提交不一致")
         return copy
 
     def describe(self):
         return [dict(r.describe(), start=self.starts[r.key]) for r in self.repos]
 
     def check_folder(self, repo):
+        check(self.contains(repo), "仓库不属于本次工作区")
         folder = self.code / repo.key
         pointer = folder / ".git"
         check(
@@ -427,7 +518,7 @@ class Space:
         for name in files:
             check(isinstance(name, str), "交付文件路径无效")
             key, _, path = name.partition("/")
-            check(key in selected and path, "交付文件需以指定的仓库目录开头，例如 r1/src/app.py")
+            check(key in selected and path, "交付文件需以本次工作区的仓库编号和 / 开头")
             selected[key].add(path)
         commits = []
         for repo in self.repos:
@@ -439,7 +530,7 @@ class Space:
                 # Keep it on a new ref. Fast-forwards are already reachable on a contributor's branch.
                 start = self.starts[repo.key]
                 inherited = {p["commit"] for p in self.inherited if p["repoId"] == repo.id}
-                if task.get("kind") == "test" and start != repo.base and start not in inherited:
+                if task.get("kind") == "test" and start != self.origins[repo.key] and start not in inherited:
                     commits.append(
                         dict(
                             repo.describe(),
@@ -482,13 +573,20 @@ class Space:
                 files=sorted(actual),
             )
             commits.append(row)
+        self._staged = {row["key"]: deepcopy(row) for row in commits}
         return commits
+
+    def delivery_repo(self, row):
+        key = row.get("key") if isinstance(row, dict) else None
+        check(isinstance(key, str) and key in self.by_key and self._staged.get(key) == row,
+              "只允许交付本次工作区生成的提交")
+        return self.by_key[key]
 
     def export(self, rows, stop):
         """Prepare objects without touching any branch, index, working file or FETCH_HEAD in the source."""
-        for row in rows:
+        deliveries = [(self.delivery_repo(row), row) for row in rows]
+        for repo, row in deliveries:
             check(not stop.is_set(), "已停止，未创建交付分支")
-            repo = next(r for r in self.repos if r.id == row["repoId"])
             repo.check_root()
             folder = self.code / repo.key
             check(oid(folder) == row["commit"], "分支提交已经变化")
@@ -508,7 +606,7 @@ class Space:
             check(oid(repo.source, row["commit"]) == row["commit"], "Git 对象核验失败")
 
     def publish(self, row):
-        repo = next(r for r in self.repos if r.id == row["repoId"])
+        repo = self.delivery_repo(row)
         repo.check_root()
         git(
             repo.source,

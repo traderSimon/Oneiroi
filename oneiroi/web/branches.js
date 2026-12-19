@@ -59,14 +59,24 @@ window.OneiroiGit = (() => {
     const tests = git.checks
       .map((test) => {
         const ok = test.exit === 0 && !test.empty && !test.invalid
+        const auxiliary = test.supplemental || test.syntaxOnly || test.testRun === false
         const state = ok
-          ? '退出码 0'
+          ? auxiliary
+            ? '仅辅助检查'
+            : '退出码 0'
           : test.exit == null
             ? '未完成'
             : test.empty || test.invalid
               ? '未通过核验'
               : `退出码 ${test.exit}`
-        return `<div class="git-check">${tag(ok ? 'agree' : 'change', state)}<code>${esc(test.repo)}${test.path && test.path !== '.' ? `/${esc(test.path)}` : ''} ${esc(test.argv?.join(' '))}</code></div>
+        return `<div class="git-check">${tag(ok ? (auxiliary ? 'pending' : 'agree') : 'change', state)}<code>${esc(test.repo)}${test.path && test.path !== '.' ? `/${esc(test.path)}` : ''} ${esc(test.argv?.join(' '))}</code></div>
+       ${
+         test.withRepos
+           ? `<small>${auxiliary ? '跨仓检查' : '联合复测'} · ${Object.entries(test.withRepos)
+               .map(([repo, commit]) => `${esc(repo)} ${short(commit)}`)
+               .join('　')}</small>`
+           : ''
+       }
        <small>${short(test.commit)}${test.seconds != null ? ` · ${esc(test.seconds)} 秒` : ''}${test.note ? ` · ${esc(test.note)}` : ''}</small>`
       })
       .join('')

@@ -1,16 +1,26 @@
 # Oneiroi
 
-**一个人管理一支 Agent 团队。** 先把目标、仓库和验收条件交给 PM，让它提出需要哪些人。成员直接交换证据，受影响的领域独立评审。你可以调整阵容、检查分歧，或叫停不再成立的决策。
+**给一个长期协作的 Agent 团队交代目标。** 你决定产品方向和授权。PM 兼任技术负责人，组织分工、决定技术取舍并验收。架构师独立检查重大变更。成员直接沟通，在各自的 Git 分支上开发，遇到系统性分歧再召集短会。
 
 由 [@traderSimon](https://github.com/traderSimon) 发起并维护。Oneiroi 在 [Orca](https://github.com/stablyai/orca) 的代码基础上开发，保留上游提交历史，在自己的仓库中独立发布。
 
 [组织运行图解](oneiroi/docs/organization.md) · [25 个组织场景](oneiroi/docs/scenarios.md) · [架构和目录](oneiroi/docs/architecture.md) · [上游 Orca 说明](README.upstream.md)
 
+## v0.7 本机试用
+
+准备好本机 Git，登录 Codex CLI。在空白的「新建团队」页选择 Codex，依次点「试用双仓回测」「准备本地样例」。应用会生成两个本地 Git 仓库，包含八天合成价格和两个待实现的函数。无需提供交易账户或真实代码。准备样例不调用模型。核对项目目标、模型和分支授权后，点「让 PM 组队」才会开始使用 Codex 额度。
+
+- 在「直接对话」选择 PM 或员工，查看公开进度和回复。选择「交给 PM 执行」才会新建任务。切换项目、停止回复和重新打开应用都会保留已保存的记录。
+- 在「团队总览」检查谁在工作、谁在等前置交付。重大改动会经过独立复核，联合验证发现实现缺陷时可带着原失败用例退回对应开发。
+- 在已核验的交付上点「继续迭代」，从本地提交接着做。「知识库」自动索引目标、技术方案、代码路径、交付说明与踩坑记录，团队也能通过 MCP 查询。
+
+[真实试用记录与边界](oneiroi/docs/dogfood-v0.7.md) · [分支和联测规则](oneiroi/docs/git-branches.md)
+
 ![Oneiroi 的 PM 组队对话](oneiroi/docs/start.png)
 
 **[试用多仓库项目](oneiroi/docs/repositories.md)** · [PM 提问示例](oneiroi/docs/question.png) · [团队总览](oneiroi/docs/overview.png)
 
-**[v0.5 · 员工在 Git 分支上开发](oneiroi/docs/git-branches.md)**。在「团队总览 → 开启分支开发」核对仓库和本机提交。成员各自在独立副本中改代码、复测并交付本地分支。PM 看差异，QA 可载入多位同事的提交联调。工作台保留你当前的分支和未提交改动，不自动合入或推送。
+**[员工在 Git 分支上开发](oneiroi/docs/git-branches.md)**。在「团队总览 → 开启分支开发」核对仓库和本机提交。成员各自在独立副本中改代码、复测并交付本地分支。PM 看差异，QA 可载入多位同事的提交联调。工作台保留你当前的分支和未提交改动，不自动合入或推送。
 
 **[PM 自主推进与同事直接交流](oneiroi/docs/autonomy.md)**。给 PM 一个想法，成员在会外就能交流信息、查阅同事提交的样例，遇到分歧再邀请相关人讨论。PM 负责修订、复核与交付跟进。已有团队可在原议题点「交给 PM 推进」，升级本身不会启动模型。
 
@@ -36,7 +46,7 @@ Oneiroi 从 [Orca 的这次提交](https://github.com/stablyai/orca/commit/3e93a
 需要 Python 3.10 或以上。关联仓库需要 Git。团队服务只用标准库。本地示例不需要模型账号。
 
 ```sh
-git clone --depth=1 --filter=blob:none --sparse https://github.com/traderSimon/Oneiroi.git
+git clone --branch feat/workbench-delivery --depth=1 --filter=blob:none --sparse https://github.com/traderSimon/Oneiroi.git
 cd Oneiroi
 git sparse-checkout set oneiroi
 python3 oneiroi/app.py --open
@@ -46,7 +56,9 @@ python3 oneiroi/app.py --open
 
 ### macOS App
 
-在 macOS 13 以上安装 Command Line Tools 和 Python 3.10+ 后，可在仓库根目录构建原生精简客户端。用仓库外的路径保存应用。
+在 macOS 13 或以上版本安装 Command Line Tools 和 Python 3.10+ 后，可在仓库根目录构建原生精简客户端。用仓库外的路径保存应用。
+
+如果提示「另一个版本的 Oneiroi 正在运行」，先保存工作、确认任务已经交付或暂停，再按 ⌘Q 退出旧版。如果提示「检测到其他版本的团队服务」，先退出占用该端口的旧服务，再打开新版本。
 
 ```sh
 bash oneiroi/macos/build.sh
@@ -67,7 +79,7 @@ open ../Oneiroi.app
 
 1. 点「新建团队」，交代项目目标、约束和验收条件。在「添加仓库」一次粘贴多个 HTTPS、SSH 地址或本地 Git 路径。保存后可跨仓检索、引用代码。已有项目可从团队总览管理仓库。
 2. 选择本机已登录的 Codex 或 Claude Code。PM 会说明关键取舍，必要时先提问。你可以直接回复，或选择「交给 PM 决定」。关闭「自动建队」能先查看提案和调整成员。等待期间可切换页面、查看进度或停止。遇到网络问题可保留需求重试，也可以离线手动分工。
-3. 新建 Codex 团队默认开启「PM 自主推进」，建队后开始处理启动议题。后续点「提个想法」。PM 组织相关成员评审和修订，保留反例。收齐反馈、没有修改请求且至少一人同意后，可发布内部决定并开始分工交付。只需评审和纪要时，可单独用「单次会议」。
+3. 新建 Codex 团队默认开启「PM 自主推进」，建队后开始处理启动议题。后续点「提个想法」。局部且可逆的单项工作可直接执行。需要独立评审时，PM 收齐反馈、没有修改请求且至少一人同意后，可发布内部决定并开始分工交付。只需评审和纪要时，可单独用「单次会议」。
 4. 「团队消息」支持无议题的直接交流和定向答复。「PM 跟进」列出需要判断或补证的事项。生效决策进入知识库，交付证据和单次会议纪要保存为草稿。决策失效时沿明确引用关系暂停下游，重新评审后逐项恢复。
 5. 点成员行查看身份、当前任务及 MCP 配置。`pm`、`dev-web`、`dev-api`、`qa` 等成员按职责命名，每个项目单独组队。每个外部 Bot 用自己的项目与成员 ID。接入[其他 Orca 实例](oneiroi/orca/README.md)时另有插件可用。
 
@@ -75,7 +87,7 @@ open ../Oneiroi.app
 
 ## 数据和能力边界
 
-- 身份和任务存放在 `~/.local/share/oneiroi/projects/<项目 ID>/`。可设置 `ONEIROI_HOME` 指向其他目录。用全新目录启动 `python3 oneiroi/app.py --empty` 可跳过演示议题。
+- 身份和任务存放在 `~/.local/share/oneiroi/projects/<项目 ID>/`。每个数据目录同时只运行一个服务。并行体验请设置独立的 `ONEIROI_HOME` 和 `--port`。用全新目录启动 `python3 oneiroi/app.py --empty` 可跳过演示议题。
 - 适用于单个可信本机操作者。仅监听回环地址。新建团队为每个成员分配独立 MCP 凭据，本机服务核对项目和成员。相同操作系统账号仍能读取本地数据。不要将端口转发到公网。
 - 主动调用模型会使用已登录 CLI 的额度。PM 组队发送名称、说明、问答、仓库名和受跟踪目录概览，以及你选择的代码摘录。讨论还会发送本项目目标、成员职责、提案、相关消息和已选决策。外部 MCP 成员的代码检索默认关闭。输入材料请先移除敏感内容。
 - 自主推进使用 Codex，每次启动或继续最多 24 次模型调用。组队、单次会议和会外定向答复单独计算。普通消息只投递，定向问题按收件人设置调用一次。持续模式仅对当前调用生效。可停止运行或在「模型与权限」收回权限。

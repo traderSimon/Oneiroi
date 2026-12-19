@@ -115,7 +115,8 @@ window.OneiroiDesk = (() => {
     ].filter(Boolean)
     const repos =
       t.progress?.repositories?.map(
-        (r) => `${r.repository} ${r.current || ''} ${r.base.slice(0, 9)}`
+        (r) =>
+          `${r.repository} ${r.start && r.start !== r.base ? '起点' : r.current || ''} ${(r.start || r.base).slice(0, 9)}`
       ) || []
     return `<div class="work-evidence-line"><small>${esc(messages.join(' · '))}</small>
      ${repos.length ? btn('git-hub', esc(repos.join('　')), 'text repo-ref', '', 'branch') : ''}</div>`
@@ -165,11 +166,12 @@ window.OneiroiDesk = (() => {
         : ''
     return `<article class="work-focus">
       <div class="spread work-head"><div class="tags">${drive().badge(t)}<strong>${esc(t.title)}</strong></div>
-      <div class="drive-actions">${drive().action(t)}${btn('topic', '查看进展', 'outline', t.id)}</div></div>
+      <div class="drive-actions">${window.OneiroiTalk.iterationButton(t)}${drive().action(t)}${btn('topic', '查看进展', 'outline', t.id)}</div></div>
       ${body ? `<p class="work-next">${esc(body)}</p>` : ''}
       ${meta || review ? `<small>${meta}${meta && review ? ' · ' : ''}${esc(review)}</small>` : ''}
       ${drive().waitDetails(t)}${worklist(t)}
       ${tasks ? evidence(t) : drive().latest(t)}
+      ${drive().retrospective(t)}
     </article>`
   }
 
